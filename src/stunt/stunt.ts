@@ -98,8 +98,10 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
     // `onChecked`, is logged and the next check runs on time. Resolves to the
     // schedule: `stop` stops checking, `checkNow` checks at once, and
     // `checkRepository` makes a Repository check, telling `onChecked` its
-    // Notifications too and leaving the next check on time.
-    async start (onChecked: (notifications: Notification[]) => void = () => {}): Promise<Schedule> {
+    // Notifications and its repository, and leaving the next check on time.
+    async start (
+      onChecked: (notifications: Notification[], repository?: string) => void = () => {}
+    ): Promise<Schedule> {
       const { checkIntervalSeconds } = await readConfig(configPath, home)
       let stopped = false
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -114,9 +116,10 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
       // different repositories run at once.
       const repositoryChecks = new Map<string, Promise<void>>()
 
-      // Checks with `checking`, then tells `onChecked` its Notifications.
-      // Rejects with the check's error, logged after `failure`.
-      const checkAndTell = async (checking: () => Promise<Notification[]>, failure: string) => {
+      // Checks with `checking`, then tells `onChecked` its Notifications and
+      // `repository`, the one a Repository check covered. Rejects with the
+      // check's error, logged after `failure`.
+      const checkAndTell = async (checking: () => Promise<Notification[]>, failure: string, repository?: string) => {
         let notifications: Notification[]
         try {
           notifications = await checking()
@@ -125,7 +128,7 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
           throw error
         }
         try {
-          onChecked(notifications)
+          onChecked(notifications, repository)
         } catch (error) {
           console.error("stunt: telling a check's Notifications failed:", error)
         }
@@ -170,7 +173,8 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
           if (checking === undefined) {
             checking = checkAndTell(
               () => checkRepository(repository),
-              `stunt: Repository check of ${repository} failed:`
+              `stunt: Repository check of ${repository} failed:`,
+              repository
             ).finally(() => repositoryChecks.delete(key))
             repositoryChecks.set(key, checking)
           }

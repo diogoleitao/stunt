@@ -2081,6 +2081,20 @@ describe('checking on a schedule', () => {
     stop()
   })
 
+  it('tells the listener the repository a Repository check covered, and none for a check', async () => {
+    const response = checkResponse(assignedFull)
+    const github = fakeGitHub([response, inRepository(response, 'owner-1/repo-2'), response])
+    const heard: (string | undefined)[] = []
+
+    const { stop, checkNow, checkRepository } = await stunt(github).start((_, repository) => heard.push(repository))
+    await checked(github, 1)
+    await checkRepository('owner-1/repo-2')
+    await checkNow()
+
+    expect(heard).toEqual([undefined, 'owner-1/repo-2', undefined])
+    stop()
+  })
+
   it('joins the check running when asked to check a repository', async () => {
     const github = fakeGitHub([checkResponse(assignedFull), checkResponse(assignedFull)])
     const heard: number[] = []

@@ -13,7 +13,7 @@ type AskedChecks = {
   // The keys of the checks this tab asked for that have not answered yet.
   checking: ReadonlySet<string>;
   // Why the last check this tab asked for of each key failed, until a check
-  // succeeds or the tab reloads.
+  // covering it succeeds or the tab reloads.
   failures: Readonly<Record<string, string>>;
   check(repository?: string): void;
 }
@@ -41,7 +41,15 @@ export function Checks ({ children }: { children: ReactNode }) {
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set())
   const [failures, setFailures] = useState<Readonly<Record<string, string>>>({})
 
-  useCheckStream(() => setFailures({}))
+  // A check of every repository covers every key; a Repository check only its
+  // own, matched ignoring case as GitHub's names do.
+  useCheckStream(({ repository }) =>
+    setFailures((current) =>
+      repository === undefined
+        ? {}
+        : Object.fromEntries(Object.entries(current).filter(([key]) => key.toLowerCase() !== repository.toLowerCase()))
+    )
+  )
 
   // Never rejects: a failure is kept in `failures`.
   async function check (repository?: string) {
