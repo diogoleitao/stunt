@@ -20,8 +20,9 @@ export function appStunt () {
 }
 
 // One stored check, for the tabs open when it ran: when it was sent to them,
-// and the Notifications it made.
-export type LiveUpdate = { sentAt: string; notifications: Notification[] }
+// the Notifications it made, and the repository a Repository check covered,
+// unset for a check of every repository.
+export type LiveUpdate = { sentAt: string; notifications: Notification[]; repository?: string }
 
 type Listener = (update: LiveUpdate) => void
 
@@ -42,8 +43,8 @@ export function listenToChecks (listener: Listener): () => void {
 // module again without starting a second schedule.
 export async function startChecking (): Promise<void> {
   if (running.stuntSchedule !== undefined) return
-  running.stuntSchedule = await appStunt().start((notifications) => {
-    const update = { sentAt: new Date().toISOString(), notifications }
+  running.stuntSchedule = await appStunt().start((notifications, repository) => {
+    const update: LiveUpdate = { sentAt: new Date().toISOString(), notifications, repository }
     for (const listener of listeners) listener(update)
   })
 }
@@ -54,4 +55,12 @@ export async function startChecking (): Promise<void> {
 export async function checkNow (): Promise<void> {
   if (running.stuntSchedule === undefined) throw new Error('checking has not started')
   await running.stuntSchedule.checkNow()
+}
+
+// Makes a Repository check of `repository`, as `owner/repo`, joining the
+// check running if there is one, and leaving the next check on time. Rejects
+// with the check's error, or when the server's checks have not started.
+export async function checkRepositoryNow (repository: string): Promise<void> {
+  if (running.stuntSchedule === undefined) throw new Error('checking has not started')
+  await running.stuntSchedule.checkRepository(repository)
 }
