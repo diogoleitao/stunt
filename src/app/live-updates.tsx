@@ -29,16 +29,16 @@ export function LiveUpdates () {
     if (Notification.permission === 'default') ask()
   }, [])
 
-  useCheckStream(({ sentAt, notifications }) => {
+  useCheckStream(({ notifications }) => {
     router.refresh()
     if (!supported() || Notification.permission !== 'granted') return
-    for (const { repository, title, body } of notifications) {
-      // Every open tab shows the same Notifications; one tag per check and
-      // repository shows each once.
-      const shown = new Notification(title, { body, tag: `${sentAt} ${repository}` })
+    for (const { id, kind, repository, title, body } of notifications) {
+      // Every open tab shows the same Notifications; one tag per Review
+      // request or review shows each once, and none replaces another.
+      const shown = new Notification(title, { body, tag: id })
       shown.onclick = () => {
         window.focus()
-        router.push(repositoryHref(repository, 'review-inbox'))
+        router.push(repositoryHref(repository, kind === 'review request' ? 'review-inbox' : 'assigned-prs'))
       }
     }
   })

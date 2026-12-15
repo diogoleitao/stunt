@@ -307,8 +307,12 @@ export function isRepositoryName (name: string): boolean {
   return REPOSITORY_NAME.test(name)
 }
 
-// What a check sees, of `repository` alone when given.
-export async function fetchPRs (github: GitHubClient, repository?: string): Promise<CheckedPRs> {
+// What a check sees, of `repository` alone when given, and the viewer's
+// login.
+export async function fetchPRs (
+  github: GitHubClient,
+  repository?: string
+): Promise<{ viewer: string; prs: CheckedPRs }> {
   if (repository !== undefined && !isRepositoryName(repository)) {
     throw new Error(`not a repository name: ${JSON.stringify(repository)}`)
   }
@@ -338,10 +342,13 @@ export async function fetchPRs (github: GitHubClient, repository?: string): Prom
   }
   const open = (node: PRNode) => node.state === 'OPEN'
   return {
-    assignedPRs: assigned.filter(open).map((node) => assignedPR(node, viewer)),
-    reviewInbox: inbox
-      .filter(open)
-      .map((node) => reviewInboxPR(node, viewer))
-      .filter((pr) => pr !== undefined),
+    viewer,
+    prs: {
+      assignedPRs: assigned.filter(open).map((node) => assignedPR(node, viewer)),
+      reviewInbox: inbox
+        .filter(open)
+        .map((node) => reviewInboxPR(node, viewer))
+        .filter((pr) => pr !== undefined),
+    },
   }
 }

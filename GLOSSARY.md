@@ -1,6 +1,6 @@
 # stunt
 
-A personal alternative to GitHub's pull request interfaces that shows the review state of PRs you are involved in, per repository, and announces new Review requests.
+A personal alternative to GitHub's pull request interfaces that shows the review state of PRs you are involved in, per repository, and announces new Review requests and the reviews others submit on your Assigned PRs.
 
 ## Language
 
@@ -47,7 +47,7 @@ _Avoid_: Ungrouped, other, misc
 ### Notifications
 
 **Notification**:
-The desktop alert announcing a repository's new Review requests. Each Review request is announced once.
+The desktop alert announcing one new Review request, or one review someone else submitted on an Assigned PR. Each is announced once.
 _Avoid_: Alert, ping
 
 ### Checks

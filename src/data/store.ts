@@ -12,6 +12,11 @@ export type State = CheckedPRs & {
   // The ids of the Review requests already announced, of those still in the
   // Review inbox, so none is announced twice.
   announced: string[];
+  // The ids of the reviews on Assigned PRs already announced, or recorded as
+  // announced without a Notification, so none is announced twice. A state
+  // saved before reviews were announced has none, and its reviews are then
+  // recorded without a Notification.
+  announcedReviews?: string[];
   // The Issue tracker of each repository the last check saw that declares
   // one stunt groups by.
   issueTrackers: Record<string, IssueTracker>;
@@ -38,8 +43,9 @@ export function openStore (dataDir: string) {
     const text = await ifExists(readFile(statePath, 'utf8'))
     if (text === undefined) return EMPTY
     // A state saved before the Review inbox, announced Review requests, Issue
-    // trackers, or Feature links existed has none. One saved while Tasks
-    // existed holds Tasks and a Baseline, which are left out.
+    // trackers, or Feature links existed has none. One saved before announced
+    // reviews existed has no record of them, left unset. One saved while
+    // Tasks existed holds Tasks and a Baseline, which are left out.
     const { tasks: _tasks, baseline: _baseline, ...stored } = JSON.parse(text) as Partial<State> & {
       tasks?: unknown;
       baseline?: unknown;

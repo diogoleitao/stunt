@@ -19,10 +19,10 @@ export function appStunt () {
   })
 }
 
-// One stored check, for the tabs open when it ran: when it was sent to them,
-// the Notifications it made, and the repository a Repository check covered,
+// One stored check, for the tabs open when it ran: the Notifications it made,
+// each with an id of its own, and the repository a Repository check covered,
 // unset for a check of every repository.
-export type LiveUpdate = { sentAt: string; notifications: Notification[]; repository?: string }
+export type LiveUpdate = { notifications: Notification[]; repository?: string }
 
 type Listener = (update: LiveUpdate) => void
 
@@ -44,7 +44,7 @@ export function listenToChecks (listener: Listener): () => void {
 export async function startChecking (): Promise<void> {
   if (running.stuntSchedule !== undefined) return
   running.stuntSchedule = await appStunt().start((notifications, repository) => {
-    const update: LiveUpdate = { sentAt: new Date().toISOString(), notifications, repository }
+    const update: LiveUpdate = { notifications, repository }
     for (const listener of listeners) listener(update)
   })
 }

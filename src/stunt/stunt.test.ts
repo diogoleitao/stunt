@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitHubClient } from '../github/client.ts'
+import type { Notification } from './notifications.ts'
 import { openStunt } from './stunt.ts'
 // Recorded from the real query against a live account, then stripped of
 // logins, owners, repository names, and titles. The two Assigned PR pages
@@ -269,6 +270,17 @@ function review (login: string, state: string, submittedAt: string) {
 // A Review request event as GitHub's GraphQL API returns it.
 function requested (actor: string, reviewer: string, createdAt: string) {
   return { createdAt, actor: { login: actor }, requestedReviewer: { __typename: 'User', login: reviewer } }
+}
+
+// Adds `reviews` after the recorded reviews of Assigned PR `pr`.
+function addReviews (pr: RecordedPR, ...reviews: ReturnType<typeof review>[]) {
+  (pr.reviews.nodes as unknown[]).push(...reviews)
+}
+
+// What a Notification shows: its repository, title, and body, without the id
+// that tells it apart.
+function shown ({ repository, title, body }: Notification) {
+  return { repository, title, body }
 }
 
 // The Assigned PR row for PR `number` after one check returning the Assigned
@@ -642,11 +654,49 @@ describe('a Repository check', () => {
     const repositoryChecked = await app.checkRepository('owner-1/repo-2')
     const checked = await app.check()
 
-    expect(repositoryChecked).toEqual([
-      { repository: 'owner-1/repo-2', title: 'owner-1/repo-2: 1 new Review request', body: '#10419 by user-5' },
+    expect(repositoryChecked.map(shown)).toEqual([
+      { repository: 'owner-1/repo-2', title: 'owner-1/repo-2#10419: Review request by user-5', body: 'Review inbox PR 1' },
     ])
-    expect(checked.map((notification) => notification.title)).toEqual(['owner-1/repo-5: 1 new Review request'])
+    expect(checked.map((notification) => notification.title)).toEqual(['owner-1/repo-5#365: Review request by user-6'])
     expect(await app.check()).toEqual([])
+  })
+
+  // The recorded check response, with user-3's approval of #10420 in
+  // owner-1/repo-2 and comment on #28 in owner-2/repo-4 since.
+  function reviewedInTwoRepositories () {
+    const reviewed = structuredClone(assignedFull)
+    for (const pr of reviewed.data.assigned.nodes) {
+      if (pr.number === 10420) addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z'))
+      if (pr.number === 28) addReviews(pr, review('user-3', 'COMMENTED', '2026-11-01T10:00:00Z'))
+    }
+    return checkResponse(reviewed)
+  }
+
+  it("announces new reviews in its repository alone, leaving every other repository's for the next check", async () => {
+    const later = reviewedInTwoRepositories()
+    const app = stunt(fakeGitHub([checkResponse(assignedFull), inRepository(later, 'owner-1/repo-2'), later]))
+    await app.check()
+
+    const repositoryChecked = await app.checkRepository('owner-1/repo-2')
+    const checked = await app.check()
+
+    expect(repositoryChecked.map((notification) => notification.title)).toEqual([
+      'owner-1/repo-2#10420: approved by user-3',
+    ])
+    expect(checked.map((notification) => notification.title)).toEqual(['owner-2/repo-4#28: commented by user-3'])
+  })
+
+  it('announces no review when the state has no record of reviews, leaving every review for the next check to record', async () => {
+    await stunt(fakeGitHub([checkResponse(assignedFull)])).check()
+    await savedBeforeReviewsWereAnnounced()
+    const later = reviewedInTwoRepositories()
+    const app = stunt(fakeGitHub([inRepository(later, 'owner-1/repo-2'), later]))
+
+    const repositoryChecked = await app.checkRepository('owner-1/repo-2')
+    const checked = await app.check()
+
+    expect(repositoryChecked).toEqual([])
+    expect(checked).toEqual([])
   })
 
   it('reads the Issue tracker of its repository alone', async () => {
@@ -1166,19 +1216,25 @@ describe('the dashboard and the sidebar', () => {
   })
 })
 
-// Two checks some days apart. Of the recorded Assigned PRs' reviews, only
-// #10420's, #25's, #27's, and #28's come between them.
-const EARLIER = new Date('2026-10-30T12:00:00Z')
+// A check made some days after NOW.
 const LATER = new Date('2026-11-02T12:00:00Z')
 
+// Takes the record of announced reviews out of the stored state, as a state
+// saved before reviews were announced has none.
+async function savedBeforeReviewsWereAnnounced () {
+  const statePath = path.join(dir, 'data', 'state.json')
+  const { announcedReviews: _announcedReviews, ...saved } = JSON.parse(await readFile(statePath, 'utf8'))
+  await writeFile(statePath, JSON.stringify(saved))
+}
+
 describe('Notifications', () => {
-  it('announces the whole Review inbox at the first check, one Notification per repository, by name', async () => {
+  it('announces the whole Review inbox at the first check, one Notification per Review request, repositories by name', async () => {
     const notifications = await stunt(fakeGitHub([checkResponse(assignedFull, inboxFull)])).check()
 
-    expect(notifications.map((notification) => notification.title)).toEqual([
-      'owner-1/repo-2: 4 new Review requests',
-      'owner-1/repo-3: 1 new Review request',
-      'owner-1/repo-5: 12 new Review requests',
+    expect(notifications.map((notification) => notification.repository)).toEqual([
+      ...Array(4).fill('owner-1/repo-2'),
+      'owner-1/repo-3',
+      ...Array(12).fill('owner-1/repo-5'),
     ])
   })
 
@@ -1190,26 +1246,37 @@ describe('Notifications', () => {
     await expect(app.check()).rejects.toThrow('GitHub GraphQL query failed: Not found')
 
     expect((await app.check()).map((notification) => notification.title)).toEqual([
-      'owner-1/repo-3: 1 new Review request',
+      'owner-1/repo-3#368: Review request by user-2',
     ])
     expect(await app.check()).toEqual([])
   })
 
-  it("announces a check's new Review requests, one per repository, listing each PR and who requested it, oldest first", async () => {
+  it("announces each of a check's new Review requests apart, naming its PR and who requested it, by repository, oldest first", async () => {
     const notifications = await stunt(fakeGitHub([checkResponse(assignedFull, inboxHolding(10419, 10404, 368))])).check()
 
-    expect(notifications).toEqual([
+    expect(notifications.map(shown)).toEqual([
       {
         repository: 'owner-1/repo-2',
-        title: 'owner-1/repo-2: 2 new Review requests',
-        body: '#10404 by user-3\n#10419 by user-5',
+        title: 'owner-1/repo-2#10404: Review request by user-3',
+        body: 'Review inbox PR 5',
+      },
+      {
+        repository: 'owner-1/repo-2',
+        title: 'owner-1/repo-2#10419: Review request by user-5',
+        body: 'Review inbox PR 1',
       },
       {
         repository: 'owner-1/repo-3',
-        title: 'owner-1/repo-3: 1 new Review request',
-        body: '#368 by user-2',
+        title: 'owner-1/repo-3#368: Review request by user-2',
+        body: 'Review inbox PR 12',
       },
     ])
+  })
+
+  it('gives every Notification of a check an id of its own', async () => {
+    const notifications = await stunt(fakeGitHub([checkResponse(assignedFull, inboxFull)])).check()
+
+    expect(new Set(notifications.map((notification) => notification.id)).size).toBe(notifications.length)
   })
 
   // Notifications reach only the tabs open when they are made, so a Review
@@ -1222,7 +1289,7 @@ describe('Notifications', () => {
     const later = await app.check()
     const restarted = await stunt(fakeGitHub([checkResponse(assignedFull, inbox)]), LATER).check()
 
-    expect(first.map((notification) => notification.title)).toEqual(['owner-1/repo-3: 1 new Review request'])
+    expect(first.map((notification) => notification.title)).toEqual(['owner-1/repo-3#368: Review request by user-2'])
     expect(later).toEqual([])
     expect(restarted).toEqual([])
   })
@@ -1236,19 +1303,89 @@ describe('Notifications', () => {
 
     await app.check()
 
-    expect(await app.check()).toEqual([
+    expect((await app.check()).map(shown)).toEqual([
       {
         repository: 'owner-1/repo-3',
-        title: 'owner-1/repo-3: 1 new Review request',
-        body: '#368 by user-2',
+        title: 'owner-1/repo-3#368: Review request by user-2',
+        body: 'Review inbox PR 12',
       },
     ])
   })
 
-  it('announces no review on an Assigned PR', async () => {
-    await stunt(fakeGitHub([checkResponse(assignedFull)]), EARLIER).check()
+  it.each([
+    ['APPROVED', 'approved'],
+    ['CHANGES_REQUESTED', 'changes requested'],
+    ['COMMENTED', 'commented'],
+  ])('announces a %s review someone else submitted on an Assigned PR, naming its PR, reviewer, and state', async (state, said) => {
+    const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-3', state, '2026-11-01T10:00:00Z')))
+    const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed)]))
+    await app.check()
 
-    expect(await stunt(fakeGitHub([checkResponse(assignedFull)]), LATER).check()).toEqual([])
+    expect((await app.check()).map(shown)).toEqual([
+      { repository: 'owner-1/repo-2', title: `owner-1/repo-2#10420: ${said} by user-3`, body: 'Assigned PR 3' },
+    ])
+  })
+
+  it('announces each review only at the check that first sees it, across checks and restarts', async () => {
+    const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z')))
+    const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed), checkResponse(reviewed)]))
+    await app.check()
+
+    const first = await app.check()
+    const later = await app.check()
+    const restarted = await stunt(fakeGitHub([checkResponse(reviewed)]), LATER).check()
+
+    expect(first.map((notification) => notification.title)).toEqual(['owner-1/repo-2#10420: approved by user-3'])
+    expect(later).toEqual([])
+    expect(restarted).toEqual([])
+  })
+
+  it('records the reviews on a PR the first time it is an Assigned PR without announcing them, and announces those after', async () => {
+    const reviewed = withPR(136, (pr) => addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z')))
+    const app = stunt(fakeGitHub([checkResponse(withoutPRs(136)), checkResponse(assignedFull), checkResponse(reviewed)]))
+    await app.check()
+
+    const assigned = await app.check()
+    const later = await app.check()
+
+    expect(assigned).toEqual([])
+    expect(later.map((notification) => notification.title)).toEqual(['owner-1/repo-1#136: approved by user-3'])
+  })
+
+  it('records every review without announcing it at the first check after a state with no record of reviews', async () => {
+    await stunt(fakeGitHub([checkResponse(assignedFull)])).check()
+    await savedBeforeReviewsWereAnnounced()
+    const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z')))
+    const reviewedAgain = withPR(10420, (pr) =>
+      addReviews(
+        pr,
+        review('user-3', 'APPROVED', '2026-11-01T10:00:00Z'),
+        review('user-2', 'COMMENTED', '2026-11-01T11:00:00Z')
+      )
+    )
+    const app = stunt(fakeGitHub([checkResponse(reviewed), checkResponse(reviewedAgain)]))
+
+    const first = await app.check()
+    const next = await app.check()
+
+    expect(first).toEqual([])
+    expect(next.map((notification) => notification.title)).toEqual(['owner-1/repo-2#10420: commented by user-2'])
+  })
+
+  it('never announces a review already dismissed when first seen', async () => {
+    const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-3', 'DISMISSED', '2026-11-01T10:00:00Z')))
+    const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed)]))
+    await app.check()
+
+    expect(await app.check()).toEqual([])
+  })
+
+  it('never announces a review of mine', async () => {
+    const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-1', 'COMMENTED', '2026-11-01T10:00:00Z')))
+    const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed)]))
+    await app.check()
+
+    expect(await app.check()).toEqual([])
   })
 
   it('names no one for a request too old for the check to have read', async () => {
@@ -1258,11 +1395,11 @@ describe('Notifications', () => {
 
     const notifications = await stunt(fakeGitHub([checkResponse(assignedFull, inbox)])).check()
 
-    expect(notifications).toEqual([
+    expect(notifications.map(shown)).toEqual([
       {
         repository: 'owner-1/repo-2',
-        title: 'owner-1/repo-2: 1 new Review request',
-        body: '#10419',
+        title: 'owner-1/repo-2#10419: Review request',
+        body: 'Review inbox PR 1',
       },
     ])
   })
@@ -1968,7 +2105,7 @@ describe('checking on a schedule', () => {
     await until(() => heard.length === 2)
 
     expect(heard).toEqual([
-      { titles: ['owner-1/repo-3: 1 new Review request'], repositories: 1 },
+      { titles: ['owner-1/repo-3#368: Review request by user-2'], repositories: 1 },
       { titles: [], repositories: 1 },
     ])
     stop()
@@ -2068,7 +2205,10 @@ describe('checking on a schedule', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     await checkRepository('owner-1/repo-2')
 
-    expect(heard).toEqual([['owner-1/repo-3: 1 new Review request'], ['owner-1/repo-2: 1 new Review request']])
+    expect(heard).toEqual([
+      ['owner-1/repo-3#368: Review request by user-2'],
+      ['owner-1/repo-2#10419: Review request by user-5'],
+    ])
     expect(vi.getTimerCount()).toBe(1)
     await vi.advanceTimersByTimeAsync(29_999)
     expect(github.calls.map(searchOf)).toEqual([
