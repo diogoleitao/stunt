@@ -81,14 +81,18 @@ const WITH_BODY: ReviewContent = { body: 'Looks good.', comments: { totalCount: 
 const THREAD_REPLY: ReviewContent = { body: '', comments: { totalCount: 1, nodes: [{ replyTo: { id: 'comment-1' } }] } }
 const THREAD_START: ReviewContent = { body: '', comments: { totalCount: 1, nodes: [{ replyTo: null }] } }
 
-// The recorded check responses predate the query reading PR bodies, so each
-// PR in `data` gets an empty body unless a test gives it one.
-function withBodies (data: Record<string, unknown>) {
+// The recorded check responses predate the query reading PR bodies and latest
+// commits, so each PR in `data` gets an empty body and a latest commit with
+// nothing reported on it, unless a test gives it its own.
+function withUnrecordedFields (data: Record<string, unknown>) {
   const prs = Object.entries(data).flatMap(([key, value]) => {
     if (key === 'assigned' || key === 'inbox') return (value as { nodes: object[] } | undefined)?.nodes ?? []
     return []
   })
-  for (const pr of prs) if (!('body' in pr)) Object.assign(pr, { body: '' })
+  for (const pr of prs) {
+    if (!('body' in pr)) Object.assign(pr, { body: '' })
+    if (!('commits' in pr)) Object.assign(pr, latestCommit(null))
+  }
 }
 
 // Replays recorded response bodies in order, one per check query. A query
@@ -177,7 +181,7 @@ function fakeGitHub (
       const response = queue.shift()
       const body = structuredClone(typeof response === 'function' ? response(variables) : response)
       const data = (body as { data?: Record<string, unknown> | null }).data
-      if (data !== undefined && data !== null) withBodies(data)
+      if (data !== undefined && data !== null) withUnrecordedFields(data)
       return body
     },
   }
@@ -295,6 +299,12 @@ function review (login: string, state: string, submittedAt: string, id = `${logi
   return { id, state, submittedAt, author: { login } }
 }
 
+// A PR's latest commit as GitHub's GraphQL API returns it, with the combined
+// status rollup of its CI runs and commit statuses, null when none reported.
+function latestCommit (statusCheckRollup: { state: string } | null) {
+  return { commits: { nodes: [{ commit: { statusCheckRollup } }] } }
+}
+
 // A Review request event as GitHub's GraphQL API returns it.
 function requested (actor: string, reviewer: string, createdAt: string) {
   return { createdAt, actor: { login: actor }, requestedReviewer: { __typename: 'User', login: reviewer } }
@@ -381,6 +391,7 @@ const ALL_ASSIGNED = {
           reviewers: [{ reviewer: 'user-2', state: 'changes requested' }],
           reviews: [{ reviewer: 'user-2', state: 'changes requested', submittedAgo: '2 months ago' }],
           pendingReviewers: [],
+          ciStatus: null,
         }
       ),
     },
@@ -403,6 +414,7 @@ const ALL_ASSIGNED = {
           reviewers: [{ reviewer: 'user-2', state: 'commented' }],
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: '1 day ago' }],
           pendingReviewers: [],
+          ciStatus: null,
         },
         {
           number: 10412,
@@ -417,6 +429,7 @@ const ALL_ASSIGNED = {
           reviewers: [{ reviewer: 'user-2', state: 'pending' }],
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: '2 days ago' }],
           pendingReviewers: ['user-2'],
+          ciStatus: null,
         },
         {
           number: 9968,
@@ -437,6 +450,7 @@ const ALL_ASSIGNED = {
             { reviewer: 'user-3', state: 'approved', submittedAgo: '1 month ago' },
           ],
           pendingReviewers: [],
+          ciStatus: null,
         }
       ),
     },
@@ -460,6 +474,7 @@ const ALL_ASSIGNED = {
           reviewers: [],
           reviews: [],
           pendingReviewers: [],
+          ciStatus: null,
         }
       ),
     },
@@ -484,6 +499,7 @@ const ALL_ASSIGNED = {
           reviewers: [{ reviewer: 'user-2', state: 'commented' }],
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: 'just now' }],
           pendingReviewers: [],
+          ciStatus: null,
         },
         {
           number: 27,
@@ -498,6 +514,7 @@ const ALL_ASSIGNED = {
           reviewers: [{ reviewer: 'user-2', state: 'commented' }],
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: 'just now' }],
           pendingReviewers: [],
+          ciStatus: null,
         },
         {
           number: 25,
@@ -512,6 +529,7 @@ const ALL_ASSIGNED = {
           reviewers: [{ reviewer: 'user-2', state: 'approved' }],
           reviews: [{ reviewer: 'user-2', state: 'approved', submittedAgo: '21 hours ago' }],
           pendingReviewers: [],
+          ciStatus: null,
         }
       ),
     },
@@ -1001,6 +1019,57 @@ describe("an Assigned PR's Review status", () => {
     ['no reviews', 381],
   ])("without GitHub's review decision, is review required with %s", async (_, number) => {
     expect((await rowOf(assignedFull, number)).reviewStatus).toBe('review required')
+  })
+})
+
+describe("an Assigned PR's CI status", () => {
+  it.each([
+    ['SUCCESS', 'passing'],
+    ['PENDING', 'pending'],
+    ['EXPECTED', 'pending'],
+    ['FAILURE', 'failing'],
+    ['ERROR', 'failing'],
+  ])("with GitHub's combined state %s on its latest commit, is %s", async (state, ciStatus) => {
+    const response = withPR(28, (pr) => {
+      Object.assign(pr, latestCommit({ state }))
+    })
+
+    expect((await rowOf(response, 28)).ciStatus).toBe(ciStatus)
+  })
+
+  it('is none when nothing is reported on its latest commit', async () => {
+    const response = withPR(28, (pr) => {
+      Object.assign(pr, latestCommit(null))
+    })
+
+    expect((await rowOf(response, 28)).ciStatus).toBeNull()
+  })
+
+  it('is none for a PR in a state saved before CI statuses existed, until the next check', async () => {
+    // An Assigned PR as a check saved it before CI statuses existed.
+    const saved = {
+      repository: 'owner-2/repo-4',
+      number: 28,
+      title: 'Assigned PR 8',
+      url: 'https://github.com/owner-2/repo-4/pull/28',
+      author: 'user-1',
+      draft: false,
+      updatedAt: '2026-11-02T09:39:38Z',
+      reviewDecision: null,
+      reviews: [],
+      pendingReviewers: [],
+      pendingReview: false,
+      ticket: null,
+    }
+    await mkdir(path.join(dir, 'data'), { recursive: true })
+    await writeFile(
+      path.join(dir, 'data', 'state.json'),
+      JSON.stringify({ checkedAt: NOW.toISOString(), assignedPRs: [saved], reviewInbox: [] })
+    )
+
+    const model = await stunt(fakeGitHub([])).pageModel()
+
+    expect(model.repositories[0].assignedPRs[0].prs[0].ciStatus).toBeNull()
   })
 })
 

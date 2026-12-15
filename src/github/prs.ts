@@ -20,7 +20,11 @@ export type AssignedPR = {
   pendingReview: boolean;
   // The issue its body names as its Ticket, null when it names none.
   ticket: number | null;
+  // Its CI status, null when nothing is reported on its latest commit.
+  ciStatus: CIStatus | null;
 }
+
+export type CIStatus = 'passing' | 'pending' | 'failing'
 
 // An open PR with a direct Review request still pending for the viewer.
 export type ReviewInboxPR = {
@@ -117,6 +121,13 @@ fragment PR on PullRequest {
   author { login }
   repository { nameWithOwner }
   reviewDecision
+  commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup { state }
+      }
+    }
+  }
   reviews(last: 100) {
     nodes {
       id
@@ -156,8 +167,27 @@ type PRNode = {
   author: { login: string } | null;
   repository: { nameWithOwner: string };
   reviewDecision: ReviewDecision | null;
+  // The latest commit, with the combined state of every CI run and commit
+  // status on it, null when none is reported.
+  commits: { nodes: { commit: { statusCheckRollup: { state: RollupState } | null } }[] };
   reviews: { nodes: ReviewNode[] };
   reviewRequests: { nodes: { requestedReviewer: RequestedReviewer }[] };
+}
+
+type RollupState = 'SUCCESS' | 'PENDING' | 'EXPECTED' | 'FAILURE' | 'ERROR'
+
+const CI_STATUSES = {
+  SUCCESS: 'passing',
+  PENDING: 'pending',
+  EXPECTED: 'pending',
+  FAILURE: 'failing',
+  ERROR: 'failing',
+} as const satisfies Record<RollupState, CIStatus>
+
+// The CI status of a PR's latest commit, null when nothing is reported on it.
+function ciStatus (node: PRNode): CIStatus | null {
+  const rollup = node.commits.nodes.at(-1)?.commit.statusCheckRollup
+  return rollup == null ? null : CI_STATUSES[rollup.state]
 }
 
 type InboxNode = PRNode & {
@@ -240,6 +270,7 @@ function assignedPR (node: PRNode, viewer: string): AssignedPR {
       login(node.author) !== viewer &&
       (isRequested(node, viewer) || !reviews.some((review) => review.author === viewer)),
     ticket: ticket(node),
+    ciStatus: ciStatus(node),
   }
 }
 

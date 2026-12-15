@@ -43,14 +43,16 @@ export function openStore (dataDir: string) {
     const text = await ifExists(readFile(statePath, 'utf8'))
     if (text === undefined) return EMPTY
     // A state saved before the Review inbox, announced Review requests, Issue
-    // trackers, or Feature links existed has none. One saved before announced
-    // reviews existed has no record of them, left unset. One saved while
-    // Tasks existed holds Tasks and a Baseline, which are left out.
+    // trackers, or Feature links existed has none, and its Assigned PRs have
+    // no CI status if saved before CI statuses existed. One saved before
+    // announced reviews existed has no record of them, left unset. One saved
+    // while Tasks existed holds Tasks and a Baseline, which are left out.
     const { tasks: _tasks, baseline: _baseline, ...stored } = JSON.parse(text) as Partial<State> & {
       tasks?: unknown;
       baseline?: unknown;
     }
-    return { ...EMPTY, ...stored }
+    const state = { ...EMPTY, ...stored }
+    return { ...state, assignedPRs: state.assignedPRs.map((pr) => ({ ...pr, ciStatus: pr.ciStatus ?? null })) }
   }
 
   return {

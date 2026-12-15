@@ -5,7 +5,14 @@ import { Fragment, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { TableCell, TableHead, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
-import type { AssignedPRGroup, AssignedPRRow, ReviewerRow, ReviewRow, ReviewStatus } from '../stunt/page-model.ts'
+import type {
+  AssignedPRGroup,
+  AssignedPRRow,
+  CIStatus,
+  ReviewerRow,
+  ReviewRow,
+  ReviewStatus,
+} from '../stunt/page-model.ts'
 import { Badge } from './badge.tsx'
 import { FeatureGroups } from './feature-groups.tsx'
 import { SortableHead } from './sortable-head.tsx'
@@ -79,7 +86,11 @@ export function AssignedPRTable ({ groups }: { groups: AssignedPRGroup[] }) {
                     <ChevronRight className={cn('transition-transform', expanded && 'rotate-90')} />
                   </Button>
                 </TableCell>
-                <TableCell className='text-muted-foreground tabular-nums'>#{pr.number}</TableCell>
+                <TableCell className='text-muted-foreground tabular-nums'>
+                  <div className='flex items-center gap-1.5'>
+                    <CIDot pr={pr} />#{pr.number}
+                  </div>
+                </TableCell>
                 <TableCell className='max-w-0 w-full'>
                   <div className='flex items-center gap-2'>
                     <a
@@ -114,6 +125,30 @@ export function AssignedPRTable ({ groups }: { groups: AssignedPRGroup[] }) {
             </Fragment>
           )
         })}
+    />
+  )
+}
+
+const CI_DOT_STYLES: Record<CIStatus, string> = {
+  passing: 'bg-emerald-500',
+  pending: 'bg-amber-400',
+  failing: 'bg-destructive',
+}
+
+// The PR's CI status as a dot opening its CI runs on GitHub, without opening
+// or closing the row. Nothing when it has no CI status.
+function CIDot ({ pr }: { pr: AssignedPRRow }) {
+  if (pr.ciStatus === null) return null
+  const label = `CI ${pr.ciStatus}`
+  return (
+    <a
+      href={`${pr.url}/checks`}
+      target='_blank'
+      rel='noreferrer'
+      title={label}
+      aria-label={label}
+      className={cn('inline-block size-2 shrink-0 rounded-full', CI_DOT_STYLES[pr.ciStatus])}
+      onClick={(event) => event.stopPropagation()}
     />
   )
 }
