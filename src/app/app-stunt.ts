@@ -20,8 +20,8 @@ export function appStunt () {
 }
 
 // One stored check, for the tabs open when it ran: when it was sent to them,
-// the Notifications it made, and the repository a Repository check covered,
-// unset for a check of every repository.
+// the Notifications it made, each with an id of its own, and the repository a
+// Repository check covered, unset for a check of every repository.
 export type LiveUpdate = { sentAt: string; notifications: Notification[]; repository?: string }
 
 type Listener = (update: LiveUpdate) => void
