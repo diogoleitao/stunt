@@ -1,5 +1,5 @@
 import type { GitHubClient } from './client.ts'
-import { dataOf } from './graphql.ts'
+import { dataOf, type GraphQLError } from './graphql.ts'
 
 export type AssignedPR = {
   repository: string;
@@ -20,7 +20,8 @@ export type AssignedPR = {
   pendingReview: boolean;
   // The issue its body names as its Ticket, null when it names none.
   ticket: number | null;
-  // Its CI status, null when nothing is reported on its latest commit.
+  // Its CI status, null when nothing is reported on its latest commit or the
+  // token may not read it.
   ciStatus: CIStatus | null;
 }
 
@@ -168,8 +169,9 @@ type PRNode = {
   repository: { nameWithOwner: string };
   reviewDecision: ReviewDecision | null;
   // The latest commit, with the combined state of every CI run and commit
-  // status on it, null when none is reported.
-  commits: { nodes: { commit: { statusCheckRollup: { state: RollupState } | null } }[] };
+  // status on it, null when none is reported. Either is null when the token
+  // may not read it.
+  commits: { nodes: ({ commit: { statusCheckRollup: { state: RollupState } | null } } | null)[] };
   reviews: { nodes: ReviewNode[] };
   reviewRequests: { nodes: { requestedReviewer: RequestedReviewer }[] };
 }
@@ -184,7 +186,8 @@ const CI_STATUSES = {
   ERROR: 'failing',
 } as const satisfies Record<RollupState, CIStatus>
 
-// The CI status of a PR's latest commit, null when nothing is reported on it.
+// The CI status of a PR's latest commit, null when nothing is reported on it
+// or the token may not read it.
 function ciStatus (node: PRNode): CIStatus | null {
   const rollup = node.commits.nodes.at(-1)?.commit.statusCheckRollup
   return rollup == null ? null : CI_STATUSES[rollup.state]
@@ -209,8 +212,14 @@ type CheckData = {
   inbox?: SearchPage<InboxNode>;
 }
 
+// Whether GitHub refused to let the token read a PR's latest commit or the CI
+// results on it, which are read only for its CI status.
+function isCIStatusForbidden (error: GraphQLError): boolean {
+  return error.type === 'FORBIDDEN' && error.path?.includes('commits') === true
+}
+
 function decode (body: unknown): CheckData {
-  const data = dataOf<CheckData>(body)
+  const data = dataOf<CheckData>(body, isCIStatusForbidden)
   if (data?.viewer === undefined) throw new Error('GitHub GraphQL response has no viewer')
   return data
 }

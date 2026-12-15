@@ -29,7 +29,8 @@ export type AssignedPRRow = {
   reviews: ReviewRow[];
   // Who a review is still requested from: user logins and team slugs.
   pendingReviewers: string[];
-  // Its CI status, null when nothing is reported on its latest commit.
+  // Its CI status, null when nothing is reported on its latest commit or the
+  // token may not read it.
   ciStatus: CIStatus | null;
 }
 

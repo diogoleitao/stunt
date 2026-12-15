@@ -1045,6 +1045,31 @@ describe("an Assigned PR's CI status", () => {
     expect((await rowOf(response, 28)).ciStatus).toBeNull()
   })
 
+  // GitHub answers with the rest of the PR, and an error on what it refused.
+  it.each([
+    ['CI results', latestCommit(null), ['commit', 'statusCheckRollup']],
+    ['commits', { commits: { nodes: [null] } }, []],
+  ])("is none when the token may not read the repository's %s, and the check still succeeds", async (_, commits, refused) => {
+    const response = checkResponse(
+      withPR(28, (pr) => {
+        Object.assign(pr, commits)
+      })
+    )
+    const path = ['assigned', 'nodes', 0, 'commits', 'nodes', 0, ...refused]
+    const errors = [{ type: 'FORBIDDEN', path, message: 'Resource not accessible by personal access token' }]
+
+    expect(await modelOf({ ...response, errors })).toEqual(ALL_ASSIGNED)
+  })
+
+  it('fails the check on any other GitHub error reading it', async () => {
+    const path = ['assigned', 'nodes', 0, 'commits', 'nodes', 0, 'commit', 'statusCheckRollup']
+    const errors = [{ type: 'INTERNAL', path, message: 'Something went wrong' }]
+
+    await expect(modelOf({ ...checkResponse(assignedFull), errors })).rejects.toThrow(
+      'GitHub GraphQL query failed: Something went wrong'
+    )
+  })
+
   it('is none for a PR in a state saved before CI statuses existed, until the next check', async () => {
     // An Assigned PR as a check saved it before CI statuses existed.
     const saved = {
