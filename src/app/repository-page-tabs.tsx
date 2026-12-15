@@ -33,15 +33,15 @@ export function RepositoryPageTabs ({
   const selectedHref = selectedRow?.href
   const switched = useRef(false)
 
-  // Next.js turns the replaced URL into a router restore, which discards a live
-  // update's refresh still in flight, so refresh again once the switch is on
-  // screen. Refreshing in the same event as the switch would hold the new tab
-  // back until the refresh returns.
+  // Replacing the URL, by a click or below, discards a live update's refresh
+  // still in flight, which would leave the sidebar's counts out of date, so
+  // refresh again once the new URL is on screen. Refreshing in the same event
+  // as a click would hold the new tab back until the refresh returns.
   useEffect(() => {
     if (!switched.current) return
     switched.current = false
     router.refresh()
-  }, [selected, router])
+  }, [selected, asked, router])
 
   // The URL's tab has no PRs and the other tab has some, so the other tab
   // shows: make the URL name it, so a PR arriving on the URL's old tab doesn't
@@ -49,6 +49,7 @@ export function RepositoryPageTabs ({
   // history.replaceState, so only the router can replace the URL here.
   useEffect(() => {
     if (selectedHref === undefined || selected === asked) return
+    switched.current = true
     router.replace(selectedHref, { scroll: false })
   }, [selected, selectedHref, asked, router])
 
