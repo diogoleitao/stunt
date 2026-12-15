@@ -1,8 +1,10 @@
 import type { State } from '../data/store.ts'
-import type { AssignedPR, Review } from '../github/prs.ts'
+import type { AssignedPR, CIStatus, Review } from '../github/prs.ts'
 import type { FeatureLink } from './features.ts'
 import type { IssueTracker } from './issue-trackers.ts'
 import { requestTime } from './request-time.ts'
+
+export type { CIStatus }
 
 export type ReviewStatus = 'review required' | 'approved' | 'changes requested'
 
@@ -27,6 +29,9 @@ export type AssignedPRRow = {
   reviews: ReviewRow[];
   // Who a review is still requested from: user logins and team slugs.
   pendingReviewers: string[];
+  // Its CI status, null when nothing is reported on its latest commit or the
+  // token may not read it.
+  ciStatus: CIStatus | null;
 }
 
 // PRs under the Feature they ship, by the Feature's name, or under Unfiled
@@ -195,6 +200,7 @@ function assignedPRRow (pr: AssignedPR, now: Date): AssignedPRRow {
       submittedAgo: timeAgo(review.submittedAt, now),
     })),
     pendingReviewers: pr.pendingReviewers,
+    ciStatus: pr.ciStatus,
   }
 }
 

@@ -26,6 +26,10 @@ _Avoid_: Needs review, awaiting review, unreviewed
 A PR's overall review state: review required, approved, or changes requested.
 _Avoid_: Review decision, approval state
 
+**CI status**:
+The combined result of every CI run and commit status reported on a PR's latest commit: passing, failing, or pending. A PR with nothing reported on its latest commit has no CI status.
+_Avoid_: Checks, check status, build status
+
 ### Features
 
 **Issue tracker**:

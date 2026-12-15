@@ -17,6 +17,7 @@ function assigned (number: number, updatedAt: string): AssignedPRRow {
     updatedAt,
     reviews: [],
     pendingReviewers: [],
+    ciStatus: null,
   }
 }
 
