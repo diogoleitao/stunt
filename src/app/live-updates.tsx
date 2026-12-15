@@ -29,13 +29,15 @@ export function LiveUpdates () {
     if (Notification.permission === 'default') ask()
   }, [])
 
-  useCheckStream(({ notifications }) => {
+  useCheckStream(({ sentAt, notifications }) => {
     router.refresh()
     if (!supported() || Notification.permission !== 'granted') return
     for (const { id, kind, repository, title, body } of notifications) {
-      // Every open tab shows the same Notifications; one tag per Review
-      // request or review shows each once, and none replaces another.
-      const shown = new Notification(title, { body, tag: id })
+      // Every open tab shows the same Notifications; one tag per check and
+      // Review request or review shows each once. A Review request announced
+      // again, as when its PR was a draft for a while, gets a new tag: the
+      // browser would replace its earlier Notification without alerting.
+      const shown = new Notification(title, { body, tag: `${sentAt} ${id}` })
       shown.onclick = () => {
         window.focus()
         router.push(repositoryHref(repository, kind === 'review request' ? 'review-inbox' : 'assigned-prs'))
