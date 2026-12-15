@@ -13,8 +13,8 @@ import { repositoryTabs, urlTab } from './repository-tabs.ts'
 // URL with the tab's link in place, so the tab shows at once and Back leaves
 // the page rather than the tab. When the selected tab is not the one the URL
 // asks for, because that one has no PRs, the URL is replaced with the selected
-// tab's link the same way. Both panels stay mounted, so rows opened in one are
-// still open on coming back to it.
+// tab's link too. Both panels stay mounted, so rows opened in one are still
+// open on coming back to it.
 export function RepositoryPageTabs ({
   name,
   counts,
@@ -41,25 +41,22 @@ export function RepositoryPageTabs ({
     if (!switched.current) return
     switched.current = false
     router.refresh()
-  }, [selected, asked, router])
+  }, [selected, router])
 
   // The URL's tab has no PRs and the other tab has some, so the other tab
   // shows: make the URL name it, so a PR arriving on the URL's old tab doesn't
-  // move the page back.
+  // move the page back. On a full page load this runs before Next.js tracks
+  // history.replaceState, so only the router can replace the URL here.
   useEffect(() => {
     if (selectedHref === undefined || selected === asked) return
-    replaceUrl(selectedHref)
-  }, [selected, selectedHref, asked])
-
-  function replaceUrl (href: string) {
-    switched.current = true
-    window.history.replaceState(null, '', href)
-  }
+    router.replace(selectedHref, { scroll: false })
+  }, [selected, selectedHref, asked, router])
 
   function selectTab (tab: string) {
     const row = tabs.find((candidate) => candidate.tab === tab)
     if (row === undefined) return
-    replaceUrl(row.href)
+    switched.current = true
+    window.history.replaceState(null, '', row.href)
   }
 
   return (
