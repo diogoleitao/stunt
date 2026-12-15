@@ -12,7 +12,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "dev": "next dev --hostname 127.0.0.1 --port 4848",
+    "dev": "next dev --hostname 127.0.0.1 --port 4849",
     "build": "next build && npm run tsc7 -- -p tsconfig.cli.json",
     "prepare": "(git config core.hooksPath .githooks || true) && npm run build",
     "tsc7": "node node_modules/typescript7/bin/tsc",
