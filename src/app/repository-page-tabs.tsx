@@ -6,13 +6,15 @@ import { type ReactNode, useEffect, useRef } from 'react'
 import type { RepositoryModel } from '../stunt/page-model.ts'
 import { PulsingCount } from './pulsing-count.tsx'
 import type { RepositoryTab } from './repository-href.ts'
-import { repositoryTabs } from './repository-tabs.ts'
+import { repositoryTabs, urlTab } from './repository-tabs.ts'
 
 // A repository page's tabs, each labelled with its count, showing the panel of
-// the tab the URL selects. Switching tabs replaces the URL with the tab's link
-// in place, so the tab shows at once and Back leaves the page rather than the
-// tab. Both panels stay mounted, so rows opened in one are still open on coming
-// back to it.
+// the selected tab. A tab with no PRs is disabled. Switching tabs replaces the
+// URL with the tab's link in place, so the tab shows at once and Back leaves
+// the page rather than the tab. When the selected tab is not the one the URL
+// asks for, because that one has no PRs, the URL is replaced with the selected
+// tab's link the same way. Both panels stay mounted, so rows opened in one are
+// still open on coming back to it.
 export function RepositoryPageTabs ({
   name,
   counts,
@@ -23,8 +25,12 @@ export function RepositoryPageTabs ({
   panels: Record<RepositoryTab, ReactNode>;
 }) {
   const router = useRouter()
-  const tabs = repositoryTabs({ name, counts, searchParams: useSearchParams() })
-  const selected = tabs.find((row) => row.selected)?.tab
+  const searchParams = useSearchParams()
+  const asked = urlTab(searchParams)
+  const tabs = repositoryTabs({ name, counts, searchParams })
+  const selectedRow = tabs.find((row) => row.selected)
+  const selected = selectedRow?.tab
+  const selectedHref = selectedRow?.href
   const switched = useRef(false)
 
   // Next.js turns the replaced URL into a router restore, which discards a live
@@ -35,13 +41,25 @@ export function RepositoryPageTabs ({
     if (!switched.current) return
     switched.current = false
     router.refresh()
-  }, [selected, router])
+  }, [selected, asked, router])
+
+  // The URL's tab has no PRs and the other tab has some, so the other tab
+  // shows: make the URL name it, so a PR arriving on the URL's old tab doesn't
+  // move the page back.
+  useEffect(() => {
+    if (selectedHref === undefined || selected === asked) return
+    replaceUrl(selectedHref)
+  }, [selected, selectedHref, asked])
+
+  function replaceUrl (href: string) {
+    switched.current = true
+    window.history.replaceState(null, '', href)
+  }
 
   function selectTab (tab: string) {
     const row = tabs.find((candidate) => candidate.tab === tab)
     if (row === undefined) return
-    switched.current = true
-    window.history.replaceState(null, '', row.href)
+    replaceUrl(row.href)
   }
 
   return (
@@ -55,7 +73,8 @@ export function RepositoryPageTabs ({
           <Tabs.Trigger
             key={row.tab}
             value={row.tab}
-            className='-mb-px flex items-center gap-1 rounded-t-md border-b-2 border-transparent px-1 pb-2 text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=active]:border-foreground data-[state=active]:text-foreground'
+            disabled={row.disabled}
+            className='-mb-px flex items-center gap-1 rounded-t-md border-b-2 border-transparent px-1 pb-2 text-sm font-medium text-muted-foreground outline-none enabled:hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-50 data-[state=active]:border-foreground data-[state=active]:text-foreground'
           >
             {row.label}
             <span className='font-normal text-muted-foreground tabular-nums'>
