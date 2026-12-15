@@ -1,6 +1,6 @@
 # Announce submitted reviews
 
-The `pr-monitor` skill, which ADR-0002 relied on to announce reviews, thread replies, and conversation comments on Assigned PRs, is no longer in use, so stunt announces reviews itself. A Notification now announces one new Review request, or one review someone else submitted on an Assigned PR, each once, instead of bundling a repository's new Review requests into one alert. Thread replies, conversation comments, and merges or closes stay unannounced: stunt does not read the first two, and none of them was asked for.
+The `pr-monitor` skill, which ADR-0002 relied on to announce reviews, thread replies, and conversation comments on Assigned PRs, is no longer in use, so stunt announces reviews itself. A Notification now announces one new Review request, or one review someone else submitted on an Assigned PR, each once, instead of bundling a repository's new Review requests into one alert. Thread replies, conversation comments, and merges or closes stay unannounced, as none of them was asked for. GitHub returns each single thread reply as a review of its own, so stunt asks what each new comment review holds and leaves the replies out.
 
 ## Consequences
 

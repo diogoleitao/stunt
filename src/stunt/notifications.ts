@@ -30,12 +30,6 @@ export function reviewRequestId (pr: ReviewInboxPR): string {
   return `${pr.repository}#${pr.number} ${pr.request?.requestedAt ?? 'unknown'}`
 }
 
-// A review's identity: its PR, author, and submission time, as GitHub gives
-// a review no id the query reads.
-export function reviewId ({ pr, review }: SubmittedReview): string {
-  return `${pr.repository}#${pr.number} ${review.author} ${review.submittedAt}`
-}
-
 // How a Notification names a review's state.
 const REVIEW_STATE_NAME: Record<AnnouncedState, string> = {
   APPROVED: 'approved',
@@ -57,11 +51,10 @@ function reviewRequestNotification (pr: ReviewInboxPR): Notification {
   }
 }
 
-function reviewNotification (submitted: ReviewToAnnounce): Notification {
+function reviewNotification ({ pr, review }: ReviewToAnnounce): Notification {
   const kind = 'review'
-  const { pr, review } = submitted
   return {
-    id: `${kind} ${reviewId(submitted)}`,
+    id: `${kind} ${review.id}`,
     kind,
     repository: pr.repository,
     title: `${pr.repository}#${pr.number}: ${REVIEW_STATE_NAME[review.state]} by ${review.author}`,

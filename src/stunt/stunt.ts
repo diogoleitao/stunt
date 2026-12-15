@@ -3,12 +3,12 @@ import { readConfig } from '../config/config.ts'
 import { openStore, type State } from '../data/store.ts'
 import type { GitHubClient } from '../github/client.ts'
 import { type AssignedPR, fetchPRs, type PRRef, type ReviewInboxPR } from '../github/prs.ts'
+import { fetchThreadReplies } from '../github/reviews.ts'
 import { readFeatureLinks } from './features.ts'
 import { readIssueTrackers } from './issue-trackers.ts'
 import {
   type Notification,
   notifications,
-  reviewId,
   reviewRequestId,
   type ReviewToAnnounce,
   type SubmittedReview,
@@ -46,7 +46,7 @@ function submittedReviews (pr: AssignedPR): SubmittedReview[] {
 
 // The ids of every review submitted on `prs`.
 function reviewIds (prs: AssignedPR[]): string[] {
-  return prs.flatMap(submittedReviews).map(reviewId)
+  return prs.flatMap((pr) => pr.reviews.map((review) => review.id))
 }
 
 // The reviews someone other than `viewer` submitted on `assignedPRs` that
@@ -64,7 +64,7 @@ function newReviews (state: State, assignedPRs: AssignedPR[], viewer: string): R
     .filter((submitted): submitted is ReviewToAnnounce =>
       submitted.review.author !== viewer &&
       submitted.review.state !== 'DISMISSED' &&
-      !announced.has(reviewId(submitted))
+      !announced.has(submitted.review.id)
     )
 }
 
@@ -73,15 +73,23 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
 
   // Asks GitHub once for what changed, of `repository` alone when given, and
   // reads the Issue tracker of each repository it saw and the Features its PRs
-  // ship. Tells the viewer's login apart, which is not stored.
+  // ship. Asks once more, only when it saw new comment reviews, which of them
+  // are replies in threads. `reviewsToAnnounce` gives the new reviews in a
+  // state, those replies left out.
   async function look (repository?: string) {
     const config = await readConfig(configPath, home)
     const { viewer, prs } = await fetchPRs(github, repository)
+    const comments = newReviews(await store.load(), prs.assignedPRs, viewer).filter(
+      ({ review }) => review.state === 'COMMENTED'
+    )
+    const threadReplies = await fetchThreadReplies(github, comments.map(({ review }) => review.id))
+    const reviewsToAnnounce = (state: State) =>
+      newReviews(state, prs.assignedPRs, viewer).filter(({ review }) => !threadReplies.has(review.id))
     const repositories = new Set([...prs.assignedPRs, ...prs.reviewInbox].map((pr) => pr.repository))
     const clones = await locateClones(config)
     const issueTrackers = await readIssueTrackers(github, [...repositories], clones)
     const featureLinks = await readFeatureLinks(github, prs, issueTrackers, clones)
-    return { viewer, prs, issueTrackers, featureLinks }
+    return { prs, reviewsToAnnounce, issueTrackers, featureLinks }
   }
 
   // Looks at every repository and stores what it saw. Resolves to the
@@ -89,13 +97,13 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
   // before.
   async function check (): Promise<Notification[]> {
     const checkedAt = clock.now().toISOString()
-    const { viewer, prs, issueTrackers, featureLinks } = await look()
+    const { prs, reviewsToAnnounce, issueTrackers, featureLinks } = await look()
     let unannounced: ReviewInboxPR[] = []
     let unannouncedReviews: ReviewToAnnounce[] = []
     await store.update((state) => {
       const announced = new Set(state.announced)
       unannounced = prs.reviewInbox.filter((pr) => !announced.has(reviewRequestId(pr)))
-      unannouncedReviews = newReviews(state, prs.assignedPRs, viewer)
+      unannouncedReviews = reviewsToAnnounce(state)
       return {
         checkedAt,
         ...prs,
@@ -115,7 +123,7 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
   // before. A state with no record of announced reviews keeps none, so the
   // next check records every review.
   async function checkRepository (repository: string): Promise<Notification[]> {
-    const { viewer, prs, issueTrackers, featureLinks } = await look(repository)
+    const { prs, reviewsToAnnounce, issueTrackers, featureLinks } = await look(repository)
     const other = (name: string) => repositoryKey(name) !== repositoryKey(repository)
     const others = <Value>(byRepository: Record<string, Value>) =>
       Object.fromEntries(Object.entries(byRepository).filter(([name]) => other(name)))
@@ -124,7 +132,7 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
     await store.update((state) => {
       const announced = new Set(state.announced)
       unannounced = prs.reviewInbox.filter((pr) => !announced.has(reviewRequestId(pr)))
-      unannouncedReviews = newReviews(state, prs.assignedPRs, viewer)
+      unannouncedReviews = reviewsToAnnounce(state)
       const otherInbox = state.reviewInbox.filter((pr) => other(pr.repository))
       const otherRequests = new Set(otherInbox.map(reviewRequestId))
       const otherAssigned = state.assignedPRs.filter((pr) => other(pr.repository))

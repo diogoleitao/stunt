@@ -70,6 +70,17 @@ type ScratchTree = (typeof scratchFull)['data']['repository0' | 'repository1'] |
 const SCRATCHED = scratchFull.data.repository0
 const UNSCRATCHED = scratchFull.data.repository1
 
+// What a review holds, as GitHub answers the query for it, or a review it no
+// longer finds: its body, how many comments it has, and what the first
+// replies to. A single reply in a thread is a review of its own, and so is a
+// single comment starting one.
+type ReviewContent =
+  | { body: string; comments: { totalCount: number; nodes: { replyTo: { id: string } | null }[] } }
+  | 'not found'
+const WITH_BODY: ReviewContent = { body: 'Looks good.', comments: { totalCount: 0, nodes: [] } }
+const THREAD_REPLY: ReviewContent = { body: '', comments: { totalCount: 1, nodes: [{ replyTo: { id: 'comment-1' } }] } }
+const THREAD_START: ReviewContent = { body: '', comments: { totalCount: 1, nodes: [{ replyTo: null }] } }
+
 // The recorded check responses predate the query reading PR bodies, so each
 // PR in `data` gets an empty body unless a test gives it one.
 function withBodies (data: Record<string, unknown>) {
@@ -87,29 +98,45 @@ function withBodies (data: Record<string, unknown>) {
 // bodies name is answered from `tickets`, by `owner/repo#N`; those queries are
 // kept apart in `ticketCalls`. A query for `.scratch` trees on default
 // branches is answered from `scratchTrees`, by repository, a repository left
-// out having none; those queries are kept apart in `scratchCalls`.
+// out having none; those queries are kept apart in `scratchCalls`. A query for
+// what new reviews hold is answered from `reviewContents`, by review id, a
+// review left out having a body; those queries are kept apart in
+// `reviewCalls`.
 function fakeGitHub (
   responses: Response[],
   declarations: Record<string, Declaration> = {},
   tickets: Record<string, Ticket> = {},
-  scratchTrees: Record<string, ScratchTree> = {}
+  scratchTrees: Record<string, ScratchTree> = {},
+  reviewContents: Record<string, ReviewContent> = {}
 ): GitHubClient & {
   calls: GraphQLCall[];
   declarationCalls: GraphQLCall[];
   ticketCalls: GraphQLCall[];
   scratchCalls: GraphQLCall[];
+  reviewCalls: GraphQLCall[];
 } {
   const queue = [...responses]
   const calls: GraphQLCall[] = []
   const declarationCalls: GraphQLCall[] = []
   const ticketCalls: GraphQLCall[] = []
   const scratchCalls: GraphQLCall[] = []
+  const reviewCalls: GraphQLCall[] = []
   return {
     calls,
     declarationCalls,
     ticketCalls,
     scratchCalls,
+    reviewCalls,
     async graphql (query, variables) {
+      if (query.startsWith('query Reviews')) {
+        reviewCalls.push({ query, variables })
+        const contents = (variables.ids as string[]).map((id) => reviewContents[id] ?? WITH_BODY)
+        const errors = contents.flatMap((content, i) =>
+          content === NOT_FOUND ? [{ type: 'NOT_FOUND', path: ['nodes', i], message: 'Could not resolve to a node' }] : []
+        )
+        const data = { nodes: contents.map((content) => (content === NOT_FOUND ? null : content)) }
+        return structuredClone(errors.length === 0 ? { data } : { data, errors })
+      }
       if (query.startsWith('query Scratch')) {
         scratchCalls.push({ query, variables })
         const data: Record<string, unknown> = {}
@@ -262,9 +289,10 @@ function withoutMyRequest (pr: RecordedInboxPR) {
   pr.reviewRequests.nodes = pr.reviewRequests.nodes.filter((node) => node.requestedReviewer.login !== 'user-1')
 }
 
-// A review as GitHub's GraphQL API returns it.
-function review (login: string, state: string, submittedAt: string) {
-  return { state, submittedAt, author: { login } }
+// A review as GitHub's GraphQL API returns it, its id made from its author and
+// submission time unless given.
+function review (login: string, state: string, submittedAt: string, id = `${login} ${submittedAt}`) {
+  return { id, state, submittedAt, author: { login } }
 }
 
 // A Review request event as GitHub's GraphQL API returns it.
@@ -666,8 +694,8 @@ describe('a Repository check', () => {
   function reviewedInTwoRepositories () {
     const reviewed = structuredClone(assignedFull)
     for (const pr of reviewed.data.assigned.nodes) {
-      if (pr.number === 10420) addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z'))
-      if (pr.number === 28) addReviews(pr, review('user-3', 'COMMENTED', '2026-11-01T10:00:00Z'))
+      if (pr.number === 10420) addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z', 'approval'))
+      if (pr.number === 28) addReviews(pr, review('user-3', 'COMMENTED', '2026-11-01T10:00:00Z', 'comment'))
     }
     return checkResponse(reviewed)
   }
@@ -1370,6 +1398,111 @@ describe('Notifications', () => {
 
     expect(first).toEqual([])
     expect(next.map((notification) => notification.title)).toEqual(['owner-1/repo-2#10420: commented by user-2'])
+  })
+
+  it('never announces a reply in a thread, and announces a comment starting one', async () => {
+    const reviewed = withPR(10420, (pr) =>
+      addReviews(
+        pr,
+        review('user-3', 'COMMENTED', '2026-11-01T10:00:00Z', 'reply'),
+        review('user-2', 'COMMENTED', '2026-11-01T11:00:00Z', 'start')
+      )
+    )
+    const contents = { reply: THREAD_REPLY, start: THREAD_START }
+    const responses = [checkResponse(assignedFull), checkResponse(reviewed), checkResponse(reviewed)]
+    const app = stunt(fakeGitHub(responses, {}, {}, {}, contents))
+    await app.check()
+
+    expect((await app.check()).map((notification) => notification.title)).toEqual([
+      'owner-1/repo-2#10420: commented by user-2',
+    ])
+    expect(await app.check()).toEqual([])
+  })
+
+  it('asks GitHub what a review holds only for new comment reviews', async () => {
+    const reviewed = withPR(10420, (pr) =>
+      addReviews(
+        pr,
+        review('user-3', 'APPROVED', '2026-11-01T10:00:00Z', 'approval'),
+        review('user-3', 'COMMENTED', '2026-11-01T11:00:00Z', 'comment'),
+        review('user-1', 'COMMENTED', '2026-11-01T12:00:00Z', 'mine')
+      )
+    )
+    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed), checkResponse(reviewed)])
+    const app = stunt(github)
+
+    await app.check()
+    await app.check()
+    await app.check()
+
+    expect(github.reviewCalls.map((call) => call.variables)).toEqual([{ ids: ['comment'] }])
+  })
+
+  it('never announces a comment review deleted before the check could ask what it holds', async () => {
+    const reviewed = withPR(10420, (pr) =>
+      addReviews(pr, review('user-3', 'COMMENTED', '2026-11-01T10:00:00Z', 'deleted'))
+    )
+    const responses = [checkResponse(assignedFull), checkResponse(reviewed)]
+    const app = stunt(fakeGitHub(responses, {}, {}, {}, { deleted: NOT_FOUND }))
+    await app.check()
+
+    expect(await app.check()).toEqual([])
+  })
+
+  it('announces a new comment review at the next check when asking what it holds fails', async () => {
+    const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-3', 'COMMENTED', '2026-11-01T10:00:00Z')))
+    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed), checkResponse(reviewed)])
+    const app = stunt(github)
+    await app.check()
+    const answer = github.graphql
+    github.graphql = async (query, variables) => {
+      if (query.startsWith('query Reviews')) throw new Error('GitHub is down')
+      return answer(query, variables)
+    }
+
+    await expect(app.check()).rejects.toThrow('GitHub is down')
+    github.graphql = answer
+
+    expect((await app.check()).map((notification) => notification.title)).toEqual([
+      'owner-1/repo-2#10420: commented by user-3',
+    ])
+  })
+
+  it('announces no review again when its reviewer renames their account', async () => {
+    const renamed = withPR(10420, (pr) => {
+      for (const node of pr.reviews.nodes) if (node.author.login === 'user-2') node.author.login = 'user-2-renamed'
+    })
+    const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(renamed)]))
+    await app.check()
+
+    expect(await app.check()).toEqual([])
+  })
+
+  describe('of two reviews one reviewer submitted in the same second', () => {
+    const first = review('user-3', 'APPROVED', '2026-11-01T10:00:00Z', 'first')
+    const second = review('user-3', 'CHANGES_REQUESTED', '2026-11-01T10:00:00Z', 'second')
+    const both = withPR(10420, (pr) => addReviews(pr, first, second))
+
+    it('announce the second when a later check finds it', async () => {
+      const one = withPR(10420, (pr) => addReviews(pr, first))
+      const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(one), checkResponse(both)]))
+      await app.check()
+      await app.check()
+
+      expect((await app.check()).map((notification) => notification.title)).toEqual([
+        'owner-1/repo-2#10420: changes requested by user-3',
+      ])
+    })
+
+    it('have ids of their own when one check finds both', async () => {
+      const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(both)]))
+      await app.check()
+
+      const ids = (await app.check()).map((notification) => notification.id)
+
+      expect(ids).toHaveLength(2)
+      expect(new Set(ids).size).toBe(2)
+    })
   })
 
   it('never announces a review already dismissed when first seen', async () => {

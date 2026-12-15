@@ -44,6 +44,8 @@ export type ReviewInboxPR = {
 export type ReviewDecision = 'REVIEW_REQUIRED' | 'APPROVED' | 'CHANGES_REQUESTED'
 
 export type Review = {
+  // GitHub's own id, which stays the same when the author is renamed.
+  id: string;
   author: string;
   state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED';
   submittedAt: string;
@@ -117,6 +119,7 @@ fragment PR on PullRequest {
   reviewDecision
   reviews(last: 100) {
     nodes {
+      id
       state
       submittedAt
       author { login }
@@ -139,8 +142,8 @@ type RequestedReviewer =
   | null
 
 type ReviewNode =
-  | { state: Review['state']; submittedAt: string; author: { login: string } | null }
-  | { state: 'PENDING'; submittedAt: null; author: { login: string } | null }
+  | { id: string; state: Review['state']; submittedAt: string; author: { login: string } | null }
+  | { id: string; state: 'PENDING'; submittedAt: null; author: { login: string } | null }
 
 type PRNode = {
   number: number;
@@ -202,7 +205,7 @@ function submittedReviews (node: PRNode): Review[] {
   return node.reviews.nodes.flatMap((review) =>
     review.state === 'PENDING'
       ? []
-      : [{ author: login(review.author), state: review.state, submittedAt: review.submittedAt }]
+      : [{ id: review.id, author: login(review.author), state: review.state, submittedAt: review.submittedAt }]
   )
 }
 
