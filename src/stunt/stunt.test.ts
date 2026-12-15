@@ -1,8 +1,10 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitHubClient } from '../github/client.ts'
+import type { Gh } from '../github/gh.ts'
 import type { Notification } from './notifications.ts'
 import { openStunt } from './stunt.ts'
 // Recorded from the real query against a live account, then stripped of
@@ -101,16 +103,25 @@ function withUnrecordedFields (data: Record<string, unknown>) {
     }
     return []
   })
-  for (const pr of prs) {
-    if (!('body' in pr)) Object.assign(pr, { body: '' })
-    if (!('commits' in pr)) Object.assign(pr, latestCommit(null))
-    if (!('headRefName' in pr)) {
-      const { number } = pr as { number: number }
-      Object.assign(pr, { baseRefName: 'main', headRefName: `branch-${number}`, isCrossRepository: false })
-    }
-    const { repository } = pr as { repository: object }
-    if (!('defaultBranchRef' in repository)) Object.assign(repository, { defaultBranchRef: { name: 'main' } })
+  for (const pr of prs) addUnrecordedFields(pr)
+}
+
+function addUnrecordedFields (pr: object) {
+  if (!('body' in pr)) Object.assign(pr, { body: '' })
+  if (!('commits' in pr)) Object.assign(pr, latestCommit(null))
+  if (!('headRefName' in pr)) {
+    const { number } = pr as { number: number }
+    Object.assign(pr, { baseRefName: 'main', headRefName: `branch-${number}`, isCrossRepository: false })
   }
+  const { repository } = pr as { repository: object }
+  if (!('defaultBranchRef' in repository)) Object.assign(repository, { defaultBranchRef: { name: 'main' } })
+}
+
+// GitHub's answer to a PR check's query: the PR, with the Review request
+// events a recorded Authored PR lacks, or a PR it does not find.
+type AskedPR = object | 'not found'
+function asked (pr: object): AskedPR {
+  return { timelineItems: { nodes: [] }, readyEvents: { nodes: [] }, ...pr }
 }
 
 // Replays recorded response bodies in order, one per check query. A query
@@ -123,7 +134,9 @@ function withUnrecordedFields (data: Record<string, unknown>) {
 // out having none; those queries are kept apart in `scratchCalls`. A query for
 // what new reviews hold is answered from `reviewContents`, by review id, a
 // review left out having a body; those queries are kept apart in
-// `reviewCalls`.
+// `reviewCalls`. A PR check's query is answered from `prs`, by `owner/repo#N`,
+// which a test fills in and changes as the PRs change; those queries are kept
+// apart in `prCalls`.
 function fakeGitHub (
   responses: Response[],
   declarations: Record<string, Declaration> = {},
@@ -136,6 +149,8 @@ function fakeGitHub (
   ticketCalls: GraphQLCall[];
   scratchCalls: GraphQLCall[];
   reviewCalls: GraphQLCall[];
+  prCalls: GraphQLCall[];
+  prs: Record<string, AskedPR>;
 } {
   const queue = [...responses]
   const calls: GraphQLCall[] = []
@@ -143,13 +158,30 @@ function fakeGitHub (
   const ticketCalls: GraphQLCall[] = []
   const scratchCalls: GraphQLCall[] = []
   const reviewCalls: GraphQLCall[] = []
+  const prCalls: GraphQLCall[] = []
+  const prs: Record<string, AskedPR> = {}
   return {
     calls,
     declarationCalls,
     ticketCalls,
     scratchCalls,
     reviewCalls,
+    prCalls,
+    prs,
     async graphql (query, variables) {
+      if (query.startsWith('query PR(')) {
+        prCalls.push({ query, variables })
+        const key = `${variables.owner}/${variables.name}#${variables.number}`
+        const pr = structuredClone(prs[key])
+        if (pr === undefined) throw new Error(`no recorded PR ${key}`)
+        const { viewer } = authoredFull.data
+        if (typeof pr === 'string') {
+          const error = { type: 'NOT_FOUND', path: ['repository', 'pullRequest'], message: 'Could not resolve to a PullRequest' }
+          return { data: { viewer, repository: { pullRequest: null } }, errors: [error] }
+        }
+        addUnrecordedFields(pr)
+        return { data: { viewer, repository: { pullRequest: pr } } }
+      }
       if (query.startsWith('query Reviews')) {
         reviewCalls.push({ query, variables })
         const contents = (variables.ids as string[]).map((id) => reviewContents[id] ?? WITH_BODY)
@@ -223,9 +255,14 @@ function home () {
   return path.join(dir, 'home')
 }
 
-function stunt (github: GitHubClient, now = NOW) {
+// A gh whose every command runs without printing anything, for tests about
+// checks alone.
+const SILENT_GH: Gh = { run: () => ({ kill () {} }) }
+
+function stunt (github: GitHubClient, now = NOW, gh = SILENT_GH) {
   return openStunt({
     github,
+    gh,
     dataDir: path.join(dir, 'data'),
     configPath: configPath(),
     home: home(),
@@ -393,6 +430,7 @@ function inboxRows (model: Awaited<ReturnType<typeof modelOf>>, repository: stri
 async function modelOf (response: unknown) {
   const reference = openStunt({
     github: fakeGitHub([response]),
+    gh: SILENT_GH,
     dataDir: await mkdtemp(path.join(dir, 'reference-')),
     configPath: configPath(),
     home: home(),
@@ -907,6 +945,195 @@ describe('a Repository check', () => {
     await expect(stunt(fakeGitHub([])).checkRepository('owner-1/repo-2')).rejects.toThrow('no recorded response left')
 
     expect(await stunt(fakeGitHub([])).pageModel()).toEqual(ALL_AUTHORED)
+  })
+})
+
+// The recorded Authored PR `number`, changed by `change`.
+function authoredNode (number: number, change: (pr: RecordedPR) => void = () => {}) {
+  return withPR(number, change).data.authored.nodes.find((node) => node.number === number)!
+}
+
+// The recorded Review inbox PR `number`, changed by `change`.
+function inboxNode (number: number, change: (pr: RecordedInboxPR) => void = () => {}) {
+  return withInboxPR(number, change).data.inbox.nodes.find((node) => node.number === number)!
+}
+
+describe('a PR check', () => {
+  it('asks GitHub for its PR alone, in one query', async () => {
+    const github = fakeGitHub([checkResponse(authoredFull)], { 'owner-1/repo-2': DECLARED })
+    const app = stunt(github)
+    await app.check()
+    github.declarationCalls.length = 0
+    github.prs['owner-1/repo-2#10420'] = asked(authoredNode(10420))
+
+    await app.checkPR({ repository: 'owner-1/repo-2', number: 10420 })
+
+    expect(github.prCalls.map((call) => call.variables)).toEqual([{ owner: 'owner-1', name: 'repo-2', number: 10420 }])
+    expect(github.calls).toHaveLength(1)
+    expect(github.declarationCalls).toEqual([])
+  })
+
+  it('replaces what the last check saw of its PR, leaving every other PR and the check time as they were', async () => {
+    const approve = (pr: RecordedPR) => {
+      pr.reviewDecision = 'APPROVED'
+      addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z'))
+    }
+    await stunt(fakeGitHub([checkResponse(authoredFull, inboxFull)])).check()
+    const github = fakeGitHub([])
+    github.prs['owner-1/repo-2#10420'] = asked(authoredNode(10420, approve))
+
+    await stunt(github, LATER).checkPR({ repository: 'owner-1/repo-2', number: 10420 })
+
+    expect(await stunt(fakeGitHub([])).pageModel()).toEqual(
+      await modelOf(checkResponse(withPR(10420, approve), inboxFull))
+    )
+  })
+
+  it.each<[string, AskedPR]>([
+    ['merged', asked(authoredNode(10420, (pr) => { pr.state = 'MERGED' }))],
+    ['closed', asked(authoredNode(10420, (pr) => { pr.state = 'CLOSED' }))],
+    ['no longer found', NOT_FOUND],
+    ['someone else authored, as after gh auth switch,', asked(authoredNode(10420, (pr) => { pr.author.login = 'user-2' }))],
+  ])('removes a PR %s from the Authored PRs', async (_, answer) => {
+    const github = fakeGitHub([checkResponse(authoredFull)])
+    const app = stunt(github)
+    await app.check()
+    github.prs['owner-1/repo-2#10420'] = answer
+
+    await app.checkPR({ repository: 'owner-1/repo-2', number: 10420 })
+
+    expect(await app.pageModel()).toEqual(await modelOf(checkResponse(withoutPRs(10420))))
+  })
+
+  it('keeps a PR in the Review inbox while it belongs there, and removes it once merged', async () => {
+    const github = fakeGitHub([checkResponse(authoredFull, inboxHolding(10419))])
+    const app = stunt(github)
+    await app.check()
+
+    github.prs['owner-1/repo-2#10419'] = asked(inboxNode(10419))
+    await app.checkPR({ repository: 'owner-1/repo-2', number: 10419 })
+    expect(await app.pageModel()).toEqual(await modelOf(checkResponse(authoredFull, inboxHolding(10419))))
+
+    github.prs['owner-1/repo-2#10419'] = asked(inboxNode(10419, (pr) => { pr.state = 'MERGED' }))
+    await app.checkPR({ repository: 'owner-1/repo-2', number: 10419 })
+    expect(await app.pageModel()).toEqual(await modelOf(checkResponse(authoredFull)))
+  })
+
+  // GitHub answering a PR check with `pr`, and its error on what the token may
+  // not read at `path` within the query's repository.
+  function refusing (pr: AskedPR | null, ...path: (string | number)[]): GitHubClient {
+    const data = { viewer: authoredFull.data.viewer, repository: { pullRequest: pr } }
+    return { graphql: async () => ({ data, errors: [forbidden(['repository', 'pullRequest', ...path])] }) }
+  }
+
+  it('keeps its PR, without a reviewer the token may not read', async () => {
+    const withTeam = (requestedReviewer: object | null) => (pr: RecordedPR) => {
+      addUnrecordedFields(pr)
+      ;(pr.reviewRequests.nodes as object[]).push({ requestedReviewer })
+    }
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
+    await app.check()
+
+    await stunt(
+      refusing(asked(authoredNode(10420, withTeam(null))), 'reviewRequests', 'nodes', 0, 'requestedReviewer')
+    ).checkPR({ repository: 'owner-1/repo-2', number: 10420 })
+
+    expect(await app.pageModel()).toEqual(ALL_AUTHORED)
+  })
+
+  it('keeps its PR when the token may not read the default branch of its repository', async () => {
+    const withoutDefaultBranch = authoredNode(10420, (pr) => {
+      addUnrecordedFields(pr)
+      Object.assign(pr.repository, { defaultBranchRef: null })
+    })
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
+    await app.check()
+
+    await stunt(refusing(asked(withoutDefaultBranch), 'repository', 'defaultBranchRef')).checkPR({
+      repository: 'owner-1/repo-2',
+      number: 10420,
+    })
+
+    expect(await app.pageModel()).toEqual(ALL_AUTHORED)
+  })
+
+  it('fails when the token may not read its PR, keeping what the last check saw', async () => {
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
+    await app.check()
+
+    await expect(stunt(refusing(null)).checkPR({ repository: 'owner-1/repo-2', number: 10420 })).rejects.toThrow(
+      'Resource protected by organization SAML enforcement.'
+    )
+    expect(await app.pageModel()).toEqual(ALL_AUTHORED)
+  })
+
+  it('keeps the Review request of another PR a check could not read announced', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const readable = checkResponse(authoredFull, inboxHolding(368))
+    const github = fakeGitHub([readable, unreadable(readable, 'inbox', 368), readable])
+    github.prs['owner-1/repo-2#10420'] = asked(authoredNode(10420))
+    const app = stunt(github)
+    await app.check()
+    await app.check()
+
+    await app.checkPR({ repository: 'owner-1/repo-2', number: 10420 })
+
+    expect(await app.check()).toEqual([])
+    vi.restoreAllMocks()
+  })
+
+  it('announces a review someone else submitted on its Authored PR once, though it is checked again', async () => {
+    const reviewed = authoredNode(10420, (pr) => addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z')))
+    const github = fakeGitHub([checkResponse(authoredFull)])
+    const app = stunt(github)
+    await app.check()
+    github.prs['owner-1/repo-2#10420'] = asked(reviewed)
+
+    const first = await app.checkPR({ repository: 'owner-1/repo-2', number: 10420 })
+    const again = await app.checkPR({ repository: 'owner-1/repo-2', number: 10420 })
+
+    expect(first.map(shown)).toEqual([
+      { repository: 'owner-1/repo-2', title: 'owner-1/repo-2#10420: approved by user-3', body: 'Authored PR 3' },
+    ])
+    expect(again).toEqual([])
+  })
+
+  it('never announces a reply in a thread', async () => {
+    const replied = authoredNode(10420, (pr) =>
+      addReviews(pr, review('user-3', 'COMMENTED', '2026-11-01T10:00:00Z', 'reply'))
+    )
+    const github = fakeGitHub([checkResponse(authoredFull)], {}, {}, {}, { reply: THREAD_REPLY })
+    const app = stunt(github)
+    await app.check()
+    github.prs['owner-1/repo-2#10420'] = asked(replied)
+
+    expect(await app.checkPR({ repository: 'owner-1/repo-2', number: 10420 })).toEqual([])
+  })
+
+  it('announces the Review request of a PR marked ready for review that enters the Review inbox, which the next check does not announce again', async () => {
+    const draft = inboxHolding(10419)
+    draft.data.inbox.nodes[0].isDraft = true
+    const github = fakeGitHub([checkResponse(NO_AUTHORED, draft), checkResponse(NO_AUTHORED, inboxHolding(10419))])
+    const app = stunt(github)
+    await app.check()
+    github.prs['owner-1/repo-2#10419'] = asked(inboxNode(10419))
+
+    const ready = await app.checkPR({ repository: 'owner-1/repo-2', number: 10419 })
+
+    expect(ready.map((notification) => notification.title)).toEqual(['owner-1/repo-2#10419: Review request by user-5'])
+    expect(inboxRows(await app.pageModel(), 'owner-1/repo-2').map((pr) => pr.number)).toEqual([10419])
+    expect(await app.check()).toEqual([])
+  })
+
+  it('fails on any other GitHub error, keeping what the last check saw', async () => {
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
+    await app.check()
+    const failing: GitHubClient = { graphql: async () => ({ errors: [{ message: 'Something went wrong' }] }) }
+
+    await expect(stunt(failing).checkPR({ repository: 'owner-1/repo-2', number: 10420 })).rejects.toThrow(
+      'GitHub GraphQL query failed: Something went wrong'
+    )
+    expect(await app.pageModel()).toEqual(ALL_AUTHORED)
   })
 })
 
@@ -2688,7 +2915,14 @@ describe('Stacked PRs', () => {
     const inGroupsOf = async (...prs: GivenPR[]) => {
       const dataDir = await mkdtemp(path.join(dir, 'grouped-'))
       const github = fakeGitHub([response(...prs)], { 'owner-1/repo-2': DECLARED }, FEATURES)
-      const app = openStunt({ github, dataDir, configPath: configPath(), home: home(), clock: { now: () => NOW } })
+      const app = openStunt({
+        github,
+        gh: SILENT_GH,
+        dataDir,
+        configPath: configPath(),
+        home: home(),
+        clock: { now: () => NOW },
+      })
       await app.check()
       return tabs(await app.pageModel())[tab]
     }
@@ -2853,7 +3087,8 @@ describe('checking on a schedule', () => {
 
   // Waits for real file system work until the schedule reaches a state.
   async function until (condition: () => boolean) {
-    for (let turn = 0; turn < 1000 && !condition(); turn++) {
+    const deadline = performance.now() + 4000
+    while (performance.now() < deadline && !condition()) {
       await new Promise((resolve) => setImmediate(resolve))
     }
     expect(condition()).toBe(true)
@@ -3075,7 +3310,7 @@ describe('checking on a schedule', () => {
     const client: GitHubClient = {
       async graphql (query, variables) {
         const answer = github.graphql(query, variables)
-        if (query.startsWith('query Check')) await gate
+        if (query.startsWith('query Check') || query.startsWith('query PR(')) await gate
         return answer
       },
     }
@@ -3089,7 +3324,8 @@ describe('checking on a schedule', () => {
 
   // Lets real file system work run for a while.
   async function settle () {
-    for (let turn = 0; turn < 100; turn++) await new Promise((resolve) => setImmediate(resolve))
+    // Its timer is a real one: only the global setTimeout is fake.
+    await delay(30)
   }
 
   // The check response `response`, restricted to the repository a
@@ -3183,6 +3419,135 @@ describe('checking on a schedule', () => {
     expect(github.calls).toHaveLength(1)
   })
 
+  const PR_10420 = { repository: 'owner-1/repo-2', number: 10420 }
+
+  // GitHub answering checks with the recorded Authored PRs, and a PR check of
+  // #10420 with user-3's approval of it since.
+  function approvedSince () {
+    const response = checkResponse(authoredFull)
+    const github = fakeGitHub([response, answering(response), answering(response)])
+    github.prs['owner-1/repo-2#10420'] = asked(
+      authoredNode(10420, (pr) => addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z')))
+    )
+    return github
+  }
+
+  it('checks a PR when asked to, telling the listener its Notifications and the PR, and checks next on time', async () => {
+    const github = approvedSince()
+    const heard: unknown[] = []
+
+    const { stop, checkPR } = await stunt(github).start((notifications, repository, number) =>
+      heard.push([notifications.map((notification) => notification.title), repository, number])
+    )
+    await checked(github, 1)
+    await checkPR(PR_10420)
+
+    expect(heard).toEqual([
+      [[], undefined, undefined],
+      [['owner-1/repo-2#10420: approved by user-3'], 'owner-1/repo-2', 10420],
+    ])
+    expect(github.calls).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(1)
+    stop()
+  })
+
+  it('joins the check running when asked to check a PR', async () => {
+    const github = approvedSince()
+
+    const { stop, checkPR } = await stunt(github).start()
+    await checkPR(PR_10420)
+
+    expect(github.calls).toHaveLength(1)
+    expect(github.prCalls).toEqual([])
+    stop()
+  })
+
+  it('joins the check of its repository running when asked to check a PR, and not that of another repository', async () => {
+    const github = approvedSince()
+    const { client, hold } = holdable(github)
+
+    const { stop, checkRepository, checkPR } = await stunt(client).start()
+    await checked(github, 1)
+    const release = hold()
+    const others = checkRepository('owner-1/repo-1')
+    const own = checkRepository('Owner-1/Repo-2')
+    await until(() => github.calls.length === 3)
+    const joined = checkPR(PR_10420)
+    await settle()
+    expect(github.prCalls).toEqual([])
+    release()
+    await Promise.all([others, own, joined])
+    expect(github.prCalls).toEqual([])
+    stop()
+  })
+
+  it('checks a PR while another repository is checked', async () => {
+    const github = approvedSince()
+    const { client, hold } = holdable(github)
+
+    const { stop, checkRepository, checkPR } = await stunt(client).start()
+    await checked(github, 1)
+    const release = hold()
+    const both = Promise.all([checkRepository('owner-1/repo-1'), checkPR(PR_10420)])
+    await until(() => github.calls.length === 2 && github.prCalls.length === 1)
+    release()
+    await both
+    stop()
+  })
+
+  it('joins the check of a PR running when asked to check it again', async () => {
+    const github = approvedSince()
+    const heard: number[] = []
+
+    const { stop, checkPR } = await stunt(github).start((notifications) => heard.push(notifications.length))
+    await checked(github, 1)
+    await Promise.all([checkPR(PR_10420), checkPR(PR_10420)])
+
+    expect(github.prCalls).toHaveLength(1)
+    expect(heard).toEqual([0, 1])
+    stop()
+  })
+
+  it.each([
+    ['every repository', undefined, ALL],
+    ['its repository', 'owner-1/repo-2', REPO_2],
+  ])('checks %s once the check of a PR running is done', async (_, repository, search) => {
+    const response = checkResponse(authoredFull)
+    const github = fakeGitHub([response, repository === undefined ? response : answering(response)])
+    github.prs['owner-1/repo-2#10420'] = asked(authoredNode(10420))
+    const { client, hold } = holdable(github)
+
+    const { stop, checkNow, checkRepository, checkPR } = await stunt(client).start()
+    await checked(github, 1)
+    const release = hold()
+    const prChecked = checkPR(PR_10420)
+    await until(() => github.prCalls.length === 1)
+    const after = repository === undefined ? checkNow() : checkRepository(repository)
+    // Asked for while the check waits, so joins it.
+    const joined = checkPR({ ...PR_10420, number: 10412 })
+    await settle()
+    expect(github.calls).toHaveLength(1)
+    release()
+    await Promise.all([prChecked, after, joined])
+
+    expect(github.calls.map(searchOf)).toEqual([ALL, search])
+    expect(github.prCalls).toHaveLength(1)
+    stop()
+  })
+
+  it('fails to check a PR when its check fails, logging it', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const github = fakeGitHub([checkResponse(authoredFull)])
+
+    const { stop, checkPR } = await stunt(github).start()
+    await checked(github, 1)
+
+    await expect(checkPR(PR_10420)).rejects.toThrow('no recorded PR owner-1/repo-2#10420')
+    expect(logged).toHaveBeenCalledWith('stunt: PR check of owner-1/repo-2#10420 failed:', expect.any(Error))
+    stop()
+    await expect(checkPR(PR_10420)).rejects.toThrow('checking has stopped')
+  })
+
   it.each([[0], [1.5], ['60']])(
     'refuses to start with a check interval of %j, naming the config file',
     async (checkIntervalSeconds) => {
@@ -3201,5 +3566,491 @@ describe('checking on a schedule', () => {
     await expect(stunt(fakeGitHub([])).start()).rejects.toThrow(
       `config file ${configPath()} is not valid JSON`
     )
+  })
+
+  describe('listening to PR events', () => {
+    const STATE = 'com.github.pull_request.state.changed.v1'
+    const REVIEWS_AND_STATE = `com.github.pull_request.review.submitted.v1,${STATE}`
+
+    const URL_10420 = 'https://github.com/owner-1/repo-2/pull/10420'
+    const URL_136 = 'https://github.com/owner-1/repo-1/pull/136'
+    const URL_368 = 'https://github.com/owner-1/repo-3/pull/368'
+
+    // What gh 2.107.0 prints, as its source has it.
+    const ATTACHED = ['Listening for events.', 'Changes made before this point are not reported; read the current state now.']
+    const AT_LIMIT = [
+      'request rejected, or the subscription limit may have been reached: HTTP 422: Subscription limit exceeded (https://api.github.com/event-subscriptions)',
+      'To free a slot, run `gh event subscription list` and delete one with `gh event subscription delete <id>`. Deleting a subscription only stops its events, and every subscription expires within 24 hours anyway',
+    ]
+    const NOT_ENABLED = [
+      'event subscriptions are in preview and not enabled for this account: HTTP 403: Event subscriptions are not enabled for this account. (https://api.github.com/event-subscriptions)',
+      'To join the preview waitlist, see: https://gh.io/event-streams-docs',
+    ]
+    const EVENT = '{"specversion":"1.0","type":"com.github.pull_request.state.changed.v1"}'
+
+    // A fake `gh event listen` process: its PR and event types, and what it
+    // prints and when it exits, as the test makes it.
+    type Listening = {
+      url: string;
+      events: string;
+      killed: boolean;
+      event(): void;
+      attach(): void;
+      status(...lines: string[]): void;
+      fail(...lines: string[]): void;
+    }
+
+    // A fake gh. Every `gh event listen` is kept in `listening`, in order, and
+    // attaches unless `begin` has it do something else. Subscriptions are
+    // listed from `subscriptions`, and deleting one removes it.
+    function fakeGh (begin: (process: Listening) => void = (process) => process.attach()) {
+      const listening: Listening[] = []
+      const subscriptions: { id: string; resourceUrl: string; eventTypes: string[] }[] = []
+      const gh: Gh = {
+        run (args, heard) {
+          let exited = false
+          const exit = (code: number | null) => {
+            if (exited) return
+            exited = true
+            heard.exit(code)
+          }
+          const [, command, ...rest] = args
+          if (command === 'listen') {
+            const process: Listening = {
+              url: rest[rest.indexOf('--resource') + 1],
+              events: rest[rest.indexOf('--event') + 1],
+              killed: false,
+              event: () => heard.stdout(EVENT),
+              attach: () => ATTACHED.forEach(heard.stderr),
+              status: (...lines) => lines.forEach(heard.stderr),
+              fail (...lines) {
+                lines.forEach(heard.stderr)
+                exit(1)
+              },
+            }
+            expect(rest).toContain('--follow')
+            listening.push(process)
+            setImmediate(() => begin(process))
+            return {
+              kill () {
+                process.killed = true
+                setImmediate(() => exit(null))
+              },
+            }
+          }
+          setImmediate(() => {
+            if (rest[0] === 'list') heard.stdout(JSON.stringify(subscriptions))
+            if (rest[0] === 'delete') {
+              const at = subscriptions.findIndex(({ id }) => id === rest[1])
+              subscriptions.splice(at, 1)
+            }
+            exit(0)
+          })
+          return { kill () {} }
+        },
+      }
+      // The processes listening now to the PR at `url`.
+      const live = (url: string) => listening.filter((process) => process.url === url && !process.killed)
+      return { gh, listening, subscriptions, live }
+    }
+
+    // A check's response holding Authored PRs #10420 and #136, the first
+    // updated last, and Review inbox PR #368.
+    function threePRs () {
+      const authored = structuredClone(authoredFull)
+      authored.data.authored.nodes = [authoredNode(136), authoredNode(10420)]
+      return checkResponse(authored, inboxHolding(368))
+    }
+
+    // GitHub answering every check with `response`, and every PR check with
+    // the PRs in it.
+    function unchanging (response: ReturnType<typeof threePRs>) {
+      const github = fakeGitHub(Array(10).fill(response))
+      const key = (pr: { repository: { nameWithOwner: string }; number: number }) =>
+        `${pr.repository.nameWithOwner}#${pr.number}`
+      const { authored, inbox } = response.data as unknown as {
+        authored: { nodes: RecordedPR[] };
+        inbox: { nodes: RecordedInboxPR[] };
+      }
+      for (const pr of [...authored.nodes, ...inbox.nodes]) github.prs[key(pr)] = asked(pr)
+      return github
+    }
+
+    function listened ({ listening }: { listening: Listening[] }) {
+      return listening.map(({ url, events }) => [url, events])
+    }
+
+    // Starts stunt, keeping what it tells of each check in `heard`: its
+    // Notifications' titles, and the repository and PR it covered.
+    async function started (github: GitHubClient, gh: Gh) {
+      const app = stunt(github, NOW, gh)
+      const heard: [string[], string | undefined, number | undefined][] = []
+      const schedule = await app.start((notifications, repository, number) =>
+        heard.push([notifications.map((notification) => notification.title), repository, number])
+      )
+      // Waits until `count` checks of any kind are done, and the listeners
+      // they start or stop have been.
+      const done = async (count: number) => {
+        await until(() => heard.length === count)
+        await settle()
+      }
+      return { ...schedule, app, heard, done }
+    }
+
+    it('listens to each Authored PR and Review inbox PR after a check, Authored PRs first, most recently updated first', async () => {
+      const github = unchanging(threePRs())
+      const fake = fakeGh()
+
+      const { stop, checkNow, done } = await started(github, fake.gh)
+      await done(4)
+      await checkNow()
+      await done(5)
+
+      expect(listened(fake)).toEqual([
+        [URL_10420, REVIEWS_AND_STATE],
+        [URL_136, REVIEWS_AND_STATE],
+        [URL_368, STATE],
+      ])
+      stop()
+      expect(fake.listening.every((process) => process.killed)).toBe(true)
+    })
+
+    it('starts the next listener only once the one before it has its subscription, so places go in order', async () => {
+      const fake = fakeGh(() => {})
+
+      const { stop, done } = await started(unchanging(threePRs()), fake.gh)
+      await done(1)
+      expect(fake.listening).toHaveLength(1)
+      fake.listening[0].attach()
+      await done(2)
+      expect(fake.listening).toHaveLength(2)
+      // One waiting for the network does not hold up the others.
+      fake.listening[1].status('Could not create the subscription, retrying: dial tcp: lookup api.github.com')
+      await until(() => fake.listening.length === 3)
+
+      stop()
+    })
+
+    it('runs a PR check when a listener attaches', async () => {
+      const github = unchanging(threePRs())
+      const fake = fakeGh(() => {})
+
+      const { stop, heard, done } = await started(github, fake.gh)
+      await done(1)
+      expect(github.prCalls).toEqual([])
+      fake.listening[0].attach()
+      await done(2)
+      // gh reconnected, on a subscription it created again.
+      fake.listening[0].status('Listening for events on a new subscription.')
+      await done(3)
+
+      expect(heard.slice(1)).toEqual([
+        [[], 'owner-1/repo-2', 10420],
+        [[], 'owner-1/repo-2', 10420],
+      ])
+      stop()
+    })
+
+    it('runs a PR check on an event, announcing a review once though its event is delivered twice', async () => {
+      const github = unchanging(threePRs())
+      const fake = fakeGh()
+
+      const { stop, heard, done } = await started(github, fake.gh)
+      await done(4)
+      github.prs['owner-1/repo-2#10420'] = asked(
+        authoredNode(10420, (pr) => addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z')))
+      )
+      fake.live(URL_10420)[0].event()
+      await done(5)
+      fake.live(URL_10420)[0].event()
+      await done(6)
+
+      expect(heard.slice(4)).toEqual([
+        [['owner-1/repo-2#10420: approved by user-3'], 'owner-1/repo-2', 10420],
+        [[], 'owner-1/repo-2', 10420],
+      ])
+      expect(github.calls).toHaveLength(1)
+      stop()
+    })
+
+    it('runs one more PR check after the one running when events arrive meanwhile, as it may have read the PR before', async () => {
+      const github = unchanging(threePRs())
+      const { client, hold } = holdable(github)
+      const fake = fakeGh()
+
+      const { stop, app, done } = await started(client, fake.gh)
+      await done(4)
+      const release = hold()
+      const [listener] = fake.live(URL_10420)
+      listener.event()
+      await until(() => github.prCalls.length === 4)
+      // Merged once the PR check had read it as open.
+      github.prs['owner-1/repo-2#10420'] = asked(authoredNode(10420, (pr) => { pr.state = 'MERGED' }))
+      listener.event()
+      listener.event()
+      await settle()
+      expect(github.prCalls).toHaveLength(4)
+      release()
+      await done(6)
+
+      expect(github.prCalls).toHaveLength(5)
+      expect((await app.pageModel()).repositories.map((repository) => repository.name)).toEqual([
+        'owner-1/repo-1',
+        'owner-1/repo-3',
+      ])
+      stop()
+    })
+
+    it.each([
+      ['check', undefined],
+      ['Repository check', 'owner-1/repo-2'],
+    ])('runs a PR check after the %s running when an event arrives meanwhile', async (_, repository) => {
+      const response = threePRs()
+      const github = fakeGitHub([response, repository === undefined ? response : answering(response)])
+      Object.assign(github.prs, unchanging(response).prs)
+      const { client, hold } = holdable(github)
+      const fake = fakeGh()
+
+      const { stop, checkNow, checkRepository, heard, done } = await started(client, fake.gh)
+      await done(4)
+      const release = hold()
+      const checking = repository === undefined ? checkNow() : checkRepository(repository)
+      await until(() => github.calls.length === 2)
+      // Approved once the check had read it.
+      github.prs['owner-1/repo-2#10420'] = asked(
+        authoredNode(10420, (pr) => addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z')))
+      )
+      fake.live(URL_10420)[0].event()
+      await settle()
+      expect(github.prCalls).toHaveLength(3)
+      release()
+      await checking
+      await done(6)
+
+      expect(heard.slice(4)).toEqual([
+        [[], repository, undefined],
+        [['owner-1/repo-2#10420: approved by user-3'], 'owner-1/repo-2', 10420],
+      ])
+      stop()
+    })
+
+    it('stops listening to a merged PR, deleting its subscription and no other', async () => {
+      const github = unchanging(threePRs())
+      const fake = fakeGh()
+      const others = [
+        // Another tool's, of other events of the same PR.
+        { id: 'sub_other_events', resourceUrl: URL_10420, eventTypes: [STATE] },
+        { id: 'sub_other_pr', resourceUrl: URL_136, eventTypes: REVIEWS_AND_STATE.split(',') },
+      ]
+      fake.subscriptions.push(
+        others[0],
+        { id: 'sub_merged', resourceUrl: URL_10420, eventTypes: REVIEWS_AND_STATE.split(',').toReversed() },
+        others[1]
+      )
+
+      const { stop, app, done } = await started(github, fake.gh)
+      await done(4)
+      github.prs['owner-1/repo-2#10420'] = asked(authoredNode(10420, (pr) => { pr.state = 'MERGED' }))
+      fake.live(URL_10420)[0].event()
+      await until(() => fake.subscriptions.length === 2)
+      await done(5)
+
+      expect(fake.subscriptions).toEqual(others)
+      expect(fake.live(URL_10420)).toEqual([])
+      expect(fake.live(URL_136)).toHaveLength(1)
+      expect(fake.listening).toHaveLength(3)
+      expect((await app.pageModel()).repositories.map((repository) => repository.name)).toEqual([
+        'owner-1/repo-1',
+        'owner-1/repo-3',
+      ])
+      stop()
+    })
+
+    it('keeps running when a subscription cannot be deleted, logging why', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const github = unchanging(threePRs())
+      const fake = fakeGh()
+      const gh: Gh = {
+        run (args, heard) {
+          if (args[1] === 'listen') return fake.gh.run(args, heard)
+          setImmediate(() => {
+            heard.stderr('HTTP 500: Internal Server Error')
+            heard.exit(1)
+          })
+          return { kill () {} }
+        },
+      }
+
+      const { stop, done } = await started(github, gh)
+      await done(4)
+      github.prs['owner-1/repo-3#368'] = NOT_FOUND
+      fake.live(URL_368)[0].event()
+      await until(() => logged.mock.calls.length === 1)
+
+      expect(logged).toHaveBeenCalledWith(
+        `stunt: deleting the event subscription of ${URL_368} failed:`,
+        expect.objectContaining({ message: expect.stringContaining('HTTP 500: Internal Server Error') })
+      )
+      expect(fake.live(URL_368)).toEqual([])
+      stop()
+    })
+
+    it('listens to a PR a Repository check finds', async () => {
+      const later = threePRs()
+      const github = fakeGitHub([checkResponse(NO_AUTHORED, inboxHolding(368)), answering(later)])
+      Object.assign(github.prs, unchanging(later).prs)
+      const fake = fakeGh()
+
+      const { stop, checkRepository, done } = await started(github, fake.gh)
+      await done(2)
+      await checkRepository('owner-1/repo-2')
+      await done(4)
+
+      expect(listened(fake)).toEqual([[URL_368, STATE], [URL_10420, REVIEWS_AND_STATE]])
+      stop()
+    })
+
+    it('listens for reviews too once a Review inbox PR is an Authored PR, as after gh auth switch, giving up its earlier subscription first', async () => {
+      const github = unchanging(checkResponse(NO_AUTHORED, inboxHolding(368)) as ReturnType<typeof threePRs>)
+      const fake = fakeGh()
+      fake.subscriptions.push({ id: 'sub_inbox', resourceUrl: URL_368, eventTypes: [STATE] })
+
+      const { stop, done } = await started(github, fake.gh)
+      await done(2)
+      github.prs['owner-1/repo-3#368'] = asked(
+        inboxNode(368, (pr) => {
+          pr.author.login = 'user-1'
+          withoutMyRequest(pr)
+        })
+      )
+      const left: number[] = []
+      const { push } = fake.listening
+      fake.listening.push = (...processes) => {
+        left.push(fake.subscriptions.length)
+        return push.apply(fake.listening, processes)
+      }
+      fake.live(URL_368)[0].event()
+      // The event's PR check, then the new listener's once it attaches.
+      await done(4)
+
+      expect(left).toEqual([0])
+      expect(fake.live(URL_368).map((process) => process.events)).toEqual([REVIEWS_AND_STATE])
+      stop()
+    })
+
+    it('restarts a listener that exits, catching up, and at most once until the next check', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const github = unchanging(threePRs())
+      const fake = fakeGh()
+
+      const { stop, checkNow, heard, done } = await started(github, fake.gh)
+      await done(4)
+      fake.listening[0].fail('subscription sub_1 was deleted')
+      await done(5)
+      expect(fake.listening).toHaveLength(4)
+      expect(fake.listening[3].url).toBe(URL_10420)
+      expect(heard[4]).toEqual([[], 'owner-1/repo-2', 10420])
+
+      fake.listening[3].fail('subscription sub_1 was deleted')
+      await settle()
+      // A check of another PR does not bring it back either.
+      fake.live(URL_136)[0].event()
+      await done(6)
+      expect(fake.listening).toHaveLength(4)
+
+      await checkNow()
+      await done(8)
+      expect(fake.listening).toHaveLength(5)
+      expect(fake.listening[4].url).toBe(URL_10420)
+      expect(logged.mock.calls).toEqual([
+        [`stunt: listening to ${URL_10420} ended: subscription sub_1 was deleted`],
+      ])
+      stop()
+    })
+
+    it('does not restart a listener refused at the subscription limit, trying again at each check, Authored PRs first, and logs the limit once', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const github = unchanging(threePRs())
+      // Only #136, whose subscription an earlier run left, gets one.
+      const fake = fakeGh((process) => (process.url === URL_136 ? process.attach() : process.fail(...AT_LIMIT)))
+
+      const { stop, checkNow, done } = await started(github, fake.gh)
+      await done(2)
+      expect(fake.listening.map(({ url }) => url)).toEqual([URL_10420, URL_136, URL_368])
+
+      await checkNow()
+      await done(3)
+      expect(fake.listening.slice(3).map(({ url }) => url)).toEqual([URL_10420, URL_368])
+      expect(logged.mock.calls).toEqual([
+        [expect.stringMatching(/^stunt: at the event subscription limit.*Subscription limit exceeded/)],
+      ])
+      stop()
+    })
+
+    it.each([
+      ['a gh without it', ['unknown command "event" for "gh"', '', 'Usage:  gh <command> <subcommand> [flags]']],
+      ['an account not enrolled in the preview', NOT_ENABLED],
+    ])('keeps checking on time with %s, logging why once and running gh no more', async (_, lines) => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const github = unchanging(threePRs())
+      const fake = fakeGh((process) => process.fail(...lines))
+
+      const { stop } = await stunt(github, NOW, fake.gh).start()
+      await until(() => fake.listening.length === 1)
+      await checked(github, 1)
+      await settle()
+      await vi.advanceTimersByTimeAsync(60_000)
+      await checked(github, 2)
+      await settle()
+
+      expect(fake.listening).toHaveLength(1)
+      expect(logged.mock.calls).toEqual([[expect.stringContaining(lines[0])]])
+      stop()
+    })
+
+    // gh's message for a PR it does not find, which a withdrawn preview gives
+    // for every PR.
+    const notFound = (url: string) =>
+      `could not subscribe to ${url}; the pull request was not found, or you cannot access it: resource not found: HTTP 404: Not Found (https://api.github.com/event-subscriptions)`
+
+    it('keeps checking on time once the preview is withdrawn, logging why once and running gh no more', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const github = unchanging(threePRs())
+      const fake = fakeGh((process) => process.fail(notFound(process.url)))
+      // GitHub no longer has any event subscription route.
+      const gh: Gh = {
+        run (args, heard) {
+          if (args[1] === 'listen') return fake.gh.run(args, heard)
+          setImmediate(() => {
+            heard.stderr('HTTP 404: Not Found (https://api.github.com/event-subscriptions?per_page=1)')
+            heard.exit(1)
+          })
+          return { kill () {} }
+        },
+      }
+
+      const { stop, checkNow, done } = await started(github, gh)
+      await done(1)
+      await checkNow()
+      await done(2)
+
+      expect(fake.listening).toHaveLength(1)
+      expect(logged.mock.calls).toEqual([[expect.stringMatching(/^stunt: cannot listen to PR events.*HTTP 404/)]])
+      stop()
+    })
+
+    it('listens to the other PRs when GitHub does not find one', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const fake = fakeGh((process) =>
+        process.url === URL_10420 ? process.fail(notFound(process.url)) : process.attach()
+      )
+
+      const { stop, done } = await started(unchanging(threePRs()), fake.gh)
+      await done(3)
+
+      expect(fake.live(URL_136)).toHaveLength(1)
+      expect(fake.live(URL_368)).toHaveLength(1)
+      stop()
+    })
   })
 })
