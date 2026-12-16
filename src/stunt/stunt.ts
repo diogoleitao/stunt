@@ -316,10 +316,10 @@ export function openStunt ({ github, gh, dataDir, configPath, home, clock }: Stu
 
       // A failed PR check is already logged, and the next check covers its PR,
       // as it does once stopped.
-      const listeners = openPRListeners(gh, (pr) => { checkChangedPR(pr).catch(() => {}) })
+      const listeners = openPRListeners(gh, clock, (pr) => { checkChangedPR(pr).catch(() => {}) })
 
       // Listens to the Authored PRs and Review inbox PRs stored now, trying
-      // refused listeners again when `retry`.
+      // listeners that ended again when `retry`.
       const listenToStoredPRs = (retry: boolean) => {
         store.load().then(
           (state) => listeners.listenTo(state, retry),

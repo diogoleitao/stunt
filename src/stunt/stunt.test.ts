@@ -255,11 +255,22 @@ function home () {
   return path.join(dir, 'home')
 }
 
-// A gh whose every command runs without printing anything, for tests about
-// checks alone.
-const SILENT_GH: Gh = { run: () => ({ kill () {} }) }
+// A gh whose listeners never get through to GitHub, and which has no
+// subscriptions, for tests about checks alone. It says so at once, so only the
+// schedule's timer is ever pending.
+const OFFLINE_GH: Gh = {
+  run (args, heard) {
+    if (args[1] === 'listen') {
+      heard.stderr('Could not create the subscription, retrying: no network')
+    } else {
+      heard.stdout('[]')
+      heard.exit(0)
+    }
+    return { kill () {} }
+  },
+}
 
-function stunt (github: GitHubClient, now = NOW, gh = SILENT_GH) {
+function stunt (github: GitHubClient, now = NOW, gh = OFFLINE_GH) {
   return openStunt({
     github,
     gh,
@@ -430,7 +441,7 @@ function inboxRows (model: Awaited<ReturnType<typeof modelOf>>, repository: stri
 async function modelOf (response: unknown) {
   const reference = openStunt({
     github: fakeGitHub([response]),
-    gh: SILENT_GH,
+    gh: OFFLINE_GH,
     dataDir: await mkdtemp(path.join(dir, 'reference-')),
     configPath: configPath(),
     home: home(),
@@ -2917,7 +2928,7 @@ describe('Stacked PRs', () => {
       const github = fakeGitHub([response(...prs)], { 'owner-1/repo-2': DECLARED }, FEATURES)
       const app = openStunt({
         github,
-        gh: SILENT_GH,
+        gh: OFFLINE_GH,
         dataDir,
         configPath: configPath(),
         home: home(),
@@ -3655,11 +3666,11 @@ describe('checking on a schedule', () => {
     }
 
     // A check's response holding Authored PRs #10420 and #136, the first
-    // updated last, and Review inbox PR #368.
-    function threePRs () {
+    // updated last, and Review inbox PR #368, or `inbox` when given.
+    function threePRs (inbox: Recorded = inboxHolding(368)) {
       const authored = structuredClone(authoredFull)
       authored.data.authored.nodes = [authoredNode(136), authoredNode(10420)]
-      return checkResponse(authored, inboxHolding(368))
+      return checkResponse(authored, inbox)
     }
 
     // GitHub answering every check with `response`, and every PR check with
@@ -3682,8 +3693,8 @@ describe('checking on a schedule', () => {
 
     // Starts stunt, keeping what it tells of each check in `heard`: its
     // Notifications' titles, and the repository and PR it covered.
-    async function started (github: GitHubClient, gh: Gh) {
-      const app = stunt(github, NOW, gh)
+    async function started (github: GitHubClient, gh: Gh, now = NOW) {
+      const app = stunt(github, now, gh)
       const heard: [string[], string | undefined, number | undefined][] = []
       const schedule = await app.start((notifications, repository, number) =>
         heard.push([notifications.map((notification) => notification.title), repository, number])
@@ -3968,22 +3979,106 @@ describe('checking on a schedule', () => {
       stop()
     })
 
-    it('does not restart a listener refused at the subscription limit, trying again at each check, Authored PRs first, and logs the limit once', async () => {
+    it('tries listeners refused at the subscription limit again at the first check 10 minutes later, Authored PRs first, and logs the limit once', async () => {
       const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
       const github = unchanging(threePRs())
       // Only #136, whose subscription an earlier run left, gets one.
       const fake = fakeGh((process) => (process.url === URL_136 ? process.attach() : process.fail(...AT_LIMIT)))
+      const now = new Date(NOW)
 
-      const { stop, checkNow, done } = await started(github, fake.gh)
+      const { stop, checkNow, done } = await started(github, fake.gh, now)
       await done(2)
       expect(fake.listening.map(({ url }) => url)).toEqual([URL_10420, URL_136, URL_368])
 
+      now.setTime(NOW.getTime() + 10 * 60_000 - 1)
       await checkNow()
       await done(3)
+      expect(fake.listening).toHaveLength(3)
+
+      now.setTime(NOW.getTime() + 10 * 60_000)
+      await checkNow()
+      await done(4)
       expect(fake.listening.slice(3).map(({ url }) => url)).toEqual([URL_10420, URL_368])
       expect(logged.mock.calls).toEqual([
         [expect.stringMatching(/^stunt: at the event subscription limit.*Subscription limit exceeded/)],
       ])
+      stop()
+    })
+
+    it('gives the place of a PR that left to a listener refused at the subscription limit at once', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const github = unchanging(threePRs())
+      // The account may hold two subscriptions.
+      const fake = fakeGh((process) => {
+        if (fake.subscriptions.length === 2) return process.fail(...AT_LIMIT)
+        fake.subscriptions.push({ id: process.url, resourceUrl: process.url, eventTypes: process.events.split(',') })
+        process.attach()
+      })
+
+      const { stop, done } = await started(github, fake.gh)
+      await done(3)
+      expect(fake.listening.map(({ url }) => url)).toEqual([URL_10420, URL_136, URL_368])
+      github.prs['owner-1/repo-2#10420'] = asked(authoredNode(10420, (pr) => { pr.state = 'MERGED' }))
+      fake.live(URL_10420)[0].event()
+      // The event's PR check, then that of the listener taking the place.
+      await done(5)
+
+      expect(fake.listening.slice(3).map(({ url }) => url)).toEqual([URL_368])
+      expect(fake.subscriptions.map(({ id }) => id)).toEqual([URL_136, URL_368])
+      stop()
+    })
+
+    it('stops a listener that says nothing for a minute, starting the others, and tries it again 10 minutes later', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const fake = fakeGh((process) => { if (process.url !== URL_10420) process.attach() })
+      const now = new Date(NOW)
+
+      const { stop, checkNow, done } = await started(unchanging(threePRs()), fake.gh, now)
+      await done(1)
+      expect(fake.listening).toHaveLength(1)
+      // The check on time comes due too.
+      await vi.advanceTimersByTimeAsync(60_000)
+      await done(4)
+      expect(fake.listening.map(({ url, killed }) => [url, killed])).toEqual([
+        [URL_10420, true],
+        [URL_136, false],
+        [URL_368, false],
+      ])
+      expect(logged.mock.calls).toEqual([[expect.stringContaining(URL_10420)]])
+
+      now.setTime(NOW.getTime() + 10 * 60_000)
+      await checkNow()
+      await done(5)
+      expect(fake.listening.slice(3).map(({ url }) => url)).toEqual([URL_10420])
+      stop()
+    })
+
+    it('starts other listeners though deleting a subscription never ends, stopping it after a minute', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const before = checkResponse(NO_AUTHORED, inboxHolding(368)) as ReturnType<typeof threePRs>
+      const after = threePRs(NO_INBOX)
+      const github = fakeGitHub([before, after, after])
+      Object.assign(github.prs, unchanging(before).prs, unchanging(after).prs)
+      const fake = fakeGh()
+      let killed = 0
+      const gh: Gh = {
+        run: (args, heard) => (args[1] === 'listen' ? fake.gh.run(args, heard) : { kill () { killed++ } }),
+      }
+
+      const { stop, checkNow, done } = await started(github, gh)
+      await done(2)
+      await checkNow()
+      await done(3)
+      expect(fake.listening).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      await done(6)
+
+      expect(killed).toBe(1)
+      expect(fake.listening.slice(1).map(({ url }) => url)).toEqual([URL_10420, URL_136])
+      expect(logged).toHaveBeenCalledWith(
+        `stunt: deleting the event subscription of ${URL_368} failed:`,
+        expect.objectContaining({ message: expect.stringContaining('60 seconds') })
+      )
       stop()
     })
 
@@ -4013,29 +4108,58 @@ describe('checking on a schedule', () => {
     const notFound = (url: string) =>
       `could not subscribe to ${url}; the pull request was not found, or you cannot access it: resource not found: HTTP 404: Not Found (https://api.github.com/event-subscriptions)`
 
-    it('keeps checking on time once the preview is withdrawn, logging why once and running gh no more', async () => {
-      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-      const github = unchanging(threePRs())
-      const fake = fakeGh((process) => process.fail(notFound(process.url)))
-      // GitHub no longer has any event subscription route.
-      const gh: Gh = {
-        run (args, heard) {
-          if (args[1] === 'listen') return fake.gh.run(args, heard)
-          setImmediate(() => {
-            heard.stderr('HTTP 404: Not Found (https://api.github.com/event-subscriptions?per_page=1)')
-            heard.exit(1)
-          })
-          return { kill () {} }
-        },
-      }
+    // `fake`, but for listing or deleting subscriptions, which GitHub does not
+    // find either while `missing`.
+    const withoutSubscriptions = (fake: ReturnType<typeof fakeGh>, missing = () => true): Gh => ({
+      run (args, heard) {
+        if (args[1] === 'listen' || !missing()) return fake.gh.run(args, heard)
+        setImmediate(() => {
+          heard.stderr('HTTP 404: Not Found (https://api.github.com/event-subscriptions?per_page=1)')
+          heard.exit(1)
+        })
+        return { kill () {} }
+      },
+    })
 
-      const { stop, checkNow, done } = await started(github, gh)
+    it('tries one listener at each check once the preview is withdrawn, logging why once', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const fake = fakeGh((process) => process.fail(notFound(process.url)))
+
+      const { stop, checkNow, done } = await started(unchanging(threePRs()), withoutSubscriptions(fake))
       await done(1)
+      expect(fake.listening).toHaveLength(1)
       await checkNow()
       await done(2)
 
-      expect(fake.listening).toHaveLength(1)
+      expect(fake.listening).toHaveLength(2)
       expect(logged.mock.calls).toEqual([[expect.stringMatching(/^stunt: cannot listen to PR events.*HTTP 404/)]])
+      stop()
+    })
+
+    it('listens again at the next check after GitHub found no subscriptions for a while, and stops listening to a PR that left', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const before = checkResponse(NO_AUTHORED, inboxHolding(368)) as ReturnType<typeof threePRs>
+      const after = threePRs()
+      const github = fakeGitHub([before, after, threePRs(NO_INBOX)])
+      Object.assign(github.prs, unchanging(after).prs)
+      let outage = false
+      const fake = fakeGh((process) => (outage ? process.fail(notFound(process.url)) : process.attach()))
+      fake.subscriptions.push({ id: 'sub_368', resourceUrl: URL_368, eventTypes: [STATE] })
+
+      const { stop, checkNow, done } = await started(github, withoutSubscriptions(fake, () => outage))
+      await done(2)
+      outage = true
+      await checkNow()
+      await done(3)
+      expect(fake.live(URL_368)).toHaveLength(1)
+      expect(fake.listening).toHaveLength(2)
+
+      outage = false
+      await checkNow()
+      await done(6)
+      expect(fake.listening.slice(2).map(({ url }) => url)).toEqual([URL_10420, URL_136])
+      expect(fake.live(URL_368)).toEqual([])
+      expect(fake.subscriptions).toEqual([])
       stop()
     })
 

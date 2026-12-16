@@ -11,5 +11,6 @@ stunt runs one `gh event listen --follow` child process per Authored PR and Revi
 
 ## Consequences
 
-- Each account holds a limited number of subscriptions. When the limit is reached, Authored PRs get listeners before Review inbox PRs, most recently updated first, and the rest rely on the timed Check.
+- Each account holds a limited number of subscriptions. When the limit is reached, Authored PRs get listeners before Review inbox PRs, most recently updated first, and the rest rely on the timed Check. They are tried again when stunt deletes a subscription, and otherwise every 10 minutes rather than at each Check, so refusals do not use up GitHub's rate limits.
+- gh sets no time limit on its requests, so stunt stops a `gh` command that gives no answer within 60 seconds, or it would hold up every listener after it.
 - A listener is caught up with a PR check each time its stream attaches, since changes made before that are not reported.
