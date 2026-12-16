@@ -1320,6 +1320,15 @@ async function savedWhileAssignedPRsExisted () {
   await writeFile(path.join(dir, 'data', 'state.json'), JSON.stringify({ ...saved, assignedPRs }))
 }
 
+// Expects the saved state to hold every recorded PR as an Authored PR, with
+// no Assigned PRs and no Pending review.
+async function expectSavedWithAuthoredPRs () {
+  const saved = await savedState()
+  expect(saved).not.toHaveProperty('assignedPRs')
+  expect(saved.authoredPRs).toHaveLength(authoredFull.data.authored.nodes.length)
+  for (const pr of saved.authoredPRs as object[]) expect(pr).not.toHaveProperty('pendingReview')
+}
+
 describe('a state saved while Assigned PRs existed', () => {
   it('loads its PRs as Authored PRs', async () => {
     await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
@@ -1334,10 +1343,7 @@ describe('a state saved while Assigned PRs existed', () => {
 
     await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
 
-    const saved = await savedState()
-    expect(saved).not.toHaveProperty('assignedPRs')
-    expect(saved.authoredPRs).toHaveLength(8)
-    for (const pr of saved.authoredPRs as object[]) expect(pr).not.toHaveProperty('pendingReview')
+    await expectSavedWithAuthoredPRs()
   })
 
   it("is saved with no Assigned PRs and no Pending review after a Repository check, keeping every other repository's PRs", async () => {
@@ -1348,10 +1354,7 @@ describe('a state saved while Assigned PRs existed', () => {
       'owner-1/repo-2'
     )
 
-    const saved = await savedState()
-    expect(saved).not.toHaveProperty('assignedPRs')
-    expect(saved.authoredPRs).toHaveLength(8)
-    for (const pr of saved.authoredPRs as object[]) expect(pr).not.toHaveProperty('pendingReview')
+    await expectSavedWithAuthoredPRs()
     expect(await stunt(fakeGitHub([])).pageModel()).toEqual(ALL_AUTHORED)
   })
 
