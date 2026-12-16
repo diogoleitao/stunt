@@ -32,10 +32,16 @@ export type AuthoredPRRow = {
   ciStatus: CIStatus | null;
 }
 
-// PRs under the Feature they ship, by the Feature's name, or under Unfiled
-// when the Feature is null.
+// A Feature as its group's heading shows it: its name and its issue, null for
+// a Local Markdown Feature, which has none.
+export type FeatureHeading = {
+  name: string;
+  issue: { url: string; number: number } | null;
+}
+
+// PRs under the Feature they ship, or under Unfiled when the Feature is null.
 export type FeatureGroup<Row> = {
-  feature: string | null;
+  feature: FeatureHeading | null;
   prs: Row[];
 }
 
@@ -205,6 +211,17 @@ function authoredPRRow (pr: AuthoredPR, now: Date): AuthoredPRRow {
 // "Feature 2" comes before "Feature 10" on any host.
 const FEATURE_NAMES = new Intl.Collator('en', { sensitivity: 'accent', numeric: true })
 
+// The issue number ending an issue's URL. A Local Markdown Feature's id is a
+// directory name, which holds no slash, so it never matches.
+const ISSUE_NUMBER = /\/issues\/(\d+)$/
+
+// The issue of the Feature with `featureId`, null when that is a Local
+// Markdown Feature's slug.
+function featureIssue (featureId: string): FeatureHeading['issue'] {
+  const number = ISSUE_NUMBER.exec(featureId)?.[1]
+  return number === undefined ? null : { url: featureId, number: Number(number) }
+}
+
 // `prs` under the Feature whose Ticket `links` them, the Features by name, in
 // `FEATURE_NAMES` order, those of one name with the most recently updated PR
 // first, each Feature's PRs in Ticket order, those not among its Tickets last.
@@ -219,20 +236,25 @@ function featureGroups<PR extends { number: number; updatedAt: string }, Row> (
   const linked = new Map(links.map((link) => [link.number, link]))
   const ticketOrder = (pr: PR) => linked.get(pr.number)?.ticketOrder ?? Number.POSITIVE_INFINITY
   const lastUpdated = (prs: PR[]) => Math.max(...prs.map((pr) => Date.parse(pr.updatedAt)))
-  const features = new Map<string, { name: string; prs: PR[] }>()
+  const features = new Map<string, { heading: FeatureHeading; prs: PR[] }>()
   const unfiled: PR[] = []
   for (const pr of prs) {
     const link = linked.get(pr.number)
     if (link === undefined) unfiled.push(pr)
     else {
-      const feature = features.get(link.featureId) ?? { name: link.featureName, prs: [] }
+      const feature = features.get(link.featureId) ?? {
+        heading: { name: link.featureName, issue: featureIssue(link.featureId) },
+        prs: [],
+      }
       features.set(link.featureId, { ...feature, prs: [...feature.prs, pr] })
     }
   }
   const groups = [...features.values()]
-    .toSorted((a, b) => FEATURE_NAMES.compare(a.name, b.name) || lastUpdated(b.prs) - lastUpdated(a.prs))
-    .map(({ name, prs }) => ({
-      feature: name,
+    .toSorted(
+      (a, b) => FEATURE_NAMES.compare(a.heading.name, b.heading.name) || lastUpdated(b.prs) - lastUpdated(a.prs)
+    )
+    .map(({ heading, prs }) => ({
+      feature: heading,
       // Infinity minus Infinity is NaN, which leaves two PRs to `order`.
       prs: prs.toSorted((a, b) => ticketOrder(a) - ticketOrder(b) || order(a, b)).map(row),
     }))
