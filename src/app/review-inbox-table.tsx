@@ -7,9 +7,11 @@ import { Badge } from './badge.tsx'
 import { FeatureGroups } from './feature-groups.tsx'
 import { SortableHead } from './sortable-head.tsx'
 import { nextSort, type ReviewInboxColumn, type Sort, sortedReviewInbox } from './sorted-groups.ts'
+import { StackIndent } from './stack-indent.tsx'
 
 // A repository's Review inbox, under its Feature headings, sorted within them
-// by PR or Requested when that heading is clicked.
+// by PR or Requested when that heading is clicked, each Stacked PR indented
+// under its Parent PR.
 export function ReviewInboxTable ({ groups }: { groups: ReviewInboxGroup[] }) {
   const [sort, setSort] = useState<Sort<ReviewInboxColumn>>(null)
   const sortBy = (column: ReviewInboxColumn) => setSort((current) => nextSort(current, column))
@@ -37,6 +39,7 @@ export function ReviewInboxTable ({ groups }: { groups: ReviewInboxGroup[] }) {
             <TableCell className='text-muted-foreground tabular-nums'>#{pr.number}</TableCell>
             <TableCell className='max-w-0 w-full'>
               <div className='flex items-center gap-2'>
+                <StackIndent depth={pr.depth} />
                 <a href={pr.url} target='_blank' rel='noreferrer' className='truncate font-medium hover:underline'>
                   {pr.title}
                 </a>

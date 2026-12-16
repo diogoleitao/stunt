@@ -90,9 +90,10 @@ const WITH_BODY: ReviewContent = { body: 'Looks good.', comments: { totalCount: 
 const THREAD_REPLY: ReviewContent = { body: '', comments: { totalCount: 1, nodes: [{ replyTo: { id: 'comment-1' } }] } }
 const THREAD_START: ReviewContent = { body: '', comments: { totalCount: 1, nodes: [{ replyTo: null }] } }
 
-// The recorded check responses predate the query reading PR bodies and latest
-// commits, so each PR in `data` gets an empty body and a latest commit with
-// nothing reported on it, unless a test gives it its own.
+// The recorded check responses predate the query reading PR bodies, latest
+// commits, and branches, so each PR in `data` gets an empty body, a latest
+// commit with nothing reported on it, and a branch of its own based on `main`,
+// unless a test gives it its own.
 function withUnrecordedFields (data: Record<string, unknown>) {
   const prs = Object.entries(data).flatMap(([key, value]) => {
     if (key === 'authored' || key === 'inbox') {
@@ -103,6 +104,10 @@ function withUnrecordedFields (data: Record<string, unknown>) {
   for (const pr of prs) {
     if (!('body' in pr)) Object.assign(pr, { body: '' })
     if (!('commits' in pr)) Object.assign(pr, latestCommit(null))
+    if (!('headRefName' in pr)) {
+      const { number } = pr as { number: number }
+      Object.assign(pr, { baseRefName: 'main', headRefName: `branch-${number}`, isCrossRepository: false })
+    }
   }
 }
 
@@ -425,6 +430,7 @@ const ALL_AUTHORED = {
           reviews: [{ reviewer: 'user-2', state: 'changes requested', submittedAgo: '2 months ago' }],
           pendingReviewers: [],
           ciStatus: null,
+          depth: 0,
         }
       ),
     },
@@ -447,6 +453,7 @@ const ALL_AUTHORED = {
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: '1 day ago' }],
           pendingReviewers: [],
           ciStatus: null,
+          depth: 0,
         },
         {
           number: 10412,
@@ -461,6 +468,7 @@ const ALL_AUTHORED = {
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: '2 days ago' }],
           pendingReviewers: ['user-2'],
           ciStatus: null,
+          depth: 0,
         },
         {
           number: 9968,
@@ -481,6 +489,7 @@ const ALL_AUTHORED = {
           ],
           pendingReviewers: [],
           ciStatus: null,
+          depth: 0,
         }
       ),
     },
@@ -504,6 +513,7 @@ const ALL_AUTHORED = {
           reviews: [],
           pendingReviewers: [],
           ciStatus: null,
+          depth: 0,
         }
       ),
     },
@@ -528,6 +538,7 @@ const ALL_AUTHORED = {
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: 'just now' }],
           pendingReviewers: [],
           ciStatus: null,
+          depth: 0,
         },
         {
           number: 27,
@@ -542,6 +553,7 @@ const ALL_AUTHORED = {
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: 'just now' }],
           pendingReviewers: [],
           ciStatus: null,
+          depth: 0,
         },
         {
           number: 25,
@@ -556,6 +568,7 @@ const ALL_AUTHORED = {
           reviews: [{ reviewer: 'user-2', state: 'approved', submittedAgo: '21 hours ago' }],
           pendingReviewers: [],
           ciStatus: null,
+          depth: 0,
         }
       ),
     },
@@ -1171,6 +1184,7 @@ describe('the Review inbox', () => {
         author: 'user-2',
         request: { by: 'user-2', ago: '5 days ago', waitingSince: '2026-10-26T14:13:57Z' },
         reRequest: false,
+        depth: 0,
       },
       {
         number: 10306,
@@ -1179,6 +1193,7 @@ describe('the Review inbox', () => {
         author: 'user-2',
         request: { by: 'user-2', ago: '5 days ago', waitingSince: '2026-10-26T14:14:07Z' },
         reRequest: false,
+        depth: 0,
       },
       // Requested three times; I reviewed between the first and the second.
       {
@@ -1188,6 +1203,7 @@ describe('the Review inbox', () => {
         author: 'user-3',
         request: { by: 'user-3', ago: '2 days ago', waitingSince: '2026-10-30T11:56:08Z' },
         reRequest: true,
+        depth: 0,
       },
       {
         number: 10419,
@@ -1196,6 +1212,7 @@ describe('the Review inbox', () => {
         author: 'user-5',
         request: { by: 'user-5', ago: '1 day ago', waitingSince: '2026-10-30T16:36:43Z' },
         reRequest: false,
+        depth: 0,
       },
     ])
   })
@@ -1291,6 +1308,7 @@ describe('the Review inbox', () => {
       author: 'user-5',
       request: { by: 'user-5', ago: '2 hours ago', waitingSince: '2026-11-01T10:00:00Z' },
       reRequest: true,
+      depth: 0,
     })
   })
 
@@ -1375,6 +1393,7 @@ describe('the Review inbox', () => {
       author: 'user-5',
       request: null,
       reRequest: false,
+      depth: 0,
     })
   })
 })
@@ -2494,6 +2513,295 @@ describe('Feature grouping in a GitHub repository', () => {
     }
 
     await expect(stunt(github).check()).rejects.toThrow('API rate limit exceeded')
+  })
+})
+
+describe('Stacked PRs', () => {
+  // An open PR of owner-1/repo-2, unless another repository is given, based on
+  // branch `base`, with head branch `head`, in a fork when `isCrossRepository`.
+  type GivenPR = {
+    number: number;
+    base: string;
+    head: string;
+    isCrossRepository?: boolean;
+    repository?: string;
+    updatedAt?: string;
+    body?: string;
+  }
+
+  // `prs` as GitHub returns them, everything not given as in `recorded`.
+  function stackable (recorded: object, prs: GivenPR[]) {
+    return prs.map(({ base, head, isCrossRepository = false, repository = 'owner-1/repo-2', ...given }) => ({
+      ...recorded,
+      ...given,
+      repository: { nameWithOwner: repository },
+      baseRefName: base,
+      headRefName: head,
+      isCrossRepository,
+    }))
+  }
+
+  // A response whose Authored PRs are `prs`.
+  function authoredStack (...prs: GivenPR[]): Recorded {
+    const [recorded] = authoredFull.data.authored.nodes
+    return { data: { ...authoredFull.data, authored: { ...authoredFull.data.authored, nodes: stackable(recorded, prs) } } }
+  }
+
+  // A response whose Review inbox is `prs`, all requested at the same time.
+  function inboxStack (...prs: GivenPR[]): Recorded {
+    const [recorded] = inboxFull.data.inbox.nodes
+    return { data: { ...inboxFull.data, inbox: { ...inboxFull.data.inbox, nodes: stackable(recorded, prs) } } }
+  }
+
+  // Each group's PRs under its Feature's name, each by its number and how deep
+  // it is nested.
+  function nesting (groups: { feature: { name: string } | null; prs: { number: number; depth: number }[] }[] = []) {
+    return groups.map(({ feature, prs }) => [feature?.name ?? null, prs.map(({ number, depth }) => [number, depth])])
+  }
+
+  // The nesting on each of owner-1/repo-2's tabs in `model`.
+  function tabs (model: Awaited<ReturnType<typeof modelOf>>) {
+    const repository = model.repositories.find(({ name }) => name === 'owner-1/repo-2')
+    return { authoredPRs: nesting(repository?.authoredPRs), reviewInbox: nesting(repository?.reviewInbox) }
+  }
+
+  // #2 and #3 are stacked on #1, and #4 on #3.
+  const STACK: GivenPR[] = [
+    { number: 4, base: 'write', head: 'batch', updatedAt: '2026-10-31T12:00:00Z' },
+    { number: 3, base: 'store', head: 'write', updatedAt: '2026-10-28T12:00:00Z' },
+    { number: 2, base: 'store', head: 'read', updatedAt: '2026-10-30T12:00:00Z' },
+    { number: 1, base: 'main', head: 'store', updatedAt: '2026-10-29T12:00:00Z' },
+  ]
+  const NESTED = [[null, [[1, 0], [2, 1], [3, 1], [4, 2]]]]
+
+  it('show under their Parent PR among the Authored PRs, at any depth, those of one Parent PR by number', async () => {
+    expect(tabs(await modelOf(checkResponse(authoredStack(...STACK)))).authoredPRs).toEqual(NESTED)
+  })
+
+  it('show under their Parent PR in the Review inbox', async () => {
+    expect(tabs(await modelOf(checkResponse(NO_AUTHORED, inboxStack(...STACK)))).reviewInbox).toEqual(NESTED)
+  })
+
+  it('leave the counts as they are without them', async () => {
+    const model = await modelOf(checkResponse(authoredStack(...STACK)))
+
+    expect(model.repositories[0].counts).toEqual({ authoredPRs: 4, reviewInbox: 0 })
+  })
+
+  it('do not move their stack, which is placed by when its top-level PR was updated', async () => {
+    const authored = authoredStack(
+      { number: 1, base: 'main', head: 'store', updatedAt: '2026-10-29T12:00:00Z' },
+      { number: 2, base: 'store', head: 'read', updatedAt: '2026-10-31T12:00:00Z' },
+      { number: 3, base: 'main', head: 'docs', updatedAt: '2026-10-30T12:00:00Z' }
+    )
+
+    expect(tabs(await modelOf(checkResponse(authored))).authoredPRs).toEqual([[null, [[3, 0], [1, 0], [2, 1]]]])
+  })
+
+  it('are top-level on a tab that does not list their Parent PR', async () => {
+    const authored = authoredStack(
+      { number: 1, base: 'main', head: 'store' },
+      { number: 4, base: 'read', head: 'cache' }
+    )
+    const inbox = inboxStack({ number: 2, base: 'store', head: 'read' }, { number: 3, base: 'merged', head: 'docs' })
+
+    const { authoredPRs, reviewInbox } = tabs(await modelOf(checkResponse(authored, inbox)))
+
+    expect(authoredPRs).toEqual([[null, [[1, 0], [4, 0]]]])
+    expect(reviewInbox).toEqual([[null, [[2, 0], [3, 0]]]])
+  })
+
+  it('are never stacked on a PR from a fork, whatever its branch is named, but can be from one', async () => {
+    const authored = authoredStack(
+      { number: 1, base: 'main', head: 'main', isCrossRepository: true },
+      { number: 2, base: 'main', head: 'store' },
+      { number: 3, base: 'store', head: 'read', isCrossRepository: true }
+    )
+
+    expect(tabs(await modelOf(checkResponse(authored))).authoredPRs).toEqual([[null, [[1, 0], [2, 0], [3, 1]]]])
+  })
+
+  it('are not stacked on a PR of another repository with the branch they are based on', async () => {
+    const authored = authoredStack(
+      { number: 1, base: 'main', head: 'store', repository: 'owner-1/repo-1' },
+      { number: 2, base: 'store', head: 'read' }
+    )
+
+    const model = await modelOf(checkResponse(authored))
+
+    expect(model.repositories.map(({ name, authoredPRs }) => [name, nesting(authoredPRs)])).toEqual([
+      ['owner-1/repo-1', [[null, [[1, 0]]]]],
+      ['owner-1/repo-2', [[null, [[2, 0]]]]],
+    ])
+  })
+
+  it('are stacked on the lowest-numbered of the PRs sharing the branch they are based on', async () => {
+    const authored = authoredStack(
+      { number: 2, base: 'main', head: 'store' },
+      { number: 3, base: 'release', head: 'store' },
+      { number: 4, base: 'store', head: 'read' }
+    )
+
+    expect(tabs(await modelOf(checkResponse(authored))).authoredPRs).toEqual([[null, [[2, 0], [4, 1], [3, 0]]]])
+  })
+
+  it('are top-level when the lowest-numbered PR sharing the branch they are based on is on the other tab', async () => {
+    const authored = authoredStack({ number: 1, base: 'main', head: 'store' })
+    const inbox = inboxStack({ number: 2, base: 'release', head: 'store' }, { number: 3, base: 'store', head: 'read' })
+
+    expect(tabs(await modelOf(checkResponse(authored, inbox))).reviewInbox).toEqual([[null, [[2, 0], [3, 0]]]])
+  })
+
+  it('in a loop all show once, under the lowest-numbered of them, with any PR stacked on the loop', async () => {
+    const authored = authoredStack(
+      { number: 1, base: 'c', head: 'docs' },
+      { number: 2, base: 'd', head: 'b' },
+      { number: 3, base: 'b', head: 'c' },
+      { number: 4, base: 'c', head: 'd' }
+    )
+
+    expect(tabs(await modelOf(checkResponse(authored))).authoredPRs).toEqual([[null, [[2, 0], [3, 1], [1, 2], [4, 2]]]])
+  })
+
+  it('in a loop a tab lists only part of show under those Parent PRs it lists', async () => {
+    const authored = authoredStack({ number: 1, base: 'b', head: 'a' }, { number: 2, base: 'c', head: 'b' })
+    const inbox = inboxStack({ number: 3, base: 'a', head: 'c' })
+
+    expect(tabs(await modelOf(checkResponse(authored, inbox)))).toEqual({
+      authoredPRs: [[null, [[2, 0], [1, 1]]]],
+      reviewInbox: [[null, [[3, 0]]]],
+    })
+  })
+
+  // #12 is a Ticket of Feature 1, and #20 a Feature with no Tickets.
+  const FEATURES: Record<string, Ticket> = {
+    'owner-1/repo-2#12': PARENTED,
+    'owner-1/repo-2#20': { ...PARENTLESS, url: 'https://github.com/owner-1/repo-2/issues/20', title: 'Feature 2' },
+  }
+
+  it.each<['authoredPRs' | 'reviewInbox', (...prs: GivenPR[]) => unknown]>([
+    ['authoredPRs', (...prs) => checkResponse(authoredStack(...prs))],
+    ['reviewInbox', (...prs) => checkResponse(NO_AUTHORED, inboxStack(...prs))],
+  ])("show in their Parent PR's group in %s, whatever Feature they ship, leaving no heading without PRs", async (tab, response) => {
+    const inGroupsOf = async (...prs: GivenPR[]) => {
+      const dataDir = await mkdtemp(path.join(dir, 'grouped-'))
+      const github = fakeGitHub([response(...prs)], { 'owner-1/repo-2': DECLARED }, FEATURES)
+      const app = openStunt({ github, dataDir, configPath: configPath(), home: home(), clock: { now: () => NOW } })
+      await app.check()
+      return tabs(await app.pageModel())[tab]
+    }
+
+    expect(
+      await inGroupsOf(
+        { number: 1, base: 'main', head: 'store', body: 'Closes #12' },
+        { number: 2, base: 'store', head: 'read', body: 'Closes #20' },
+        { number: 3, base: 'read', head: 'cache', body: '' }
+      )
+    ).toEqual([['Feature 1', [[1, 0], [2, 1], [3, 2]]]])
+    expect(
+      await inGroupsOf(
+        { number: 1, base: 'main', head: 'store', body: '' },
+        { number: 2, base: 'store', head: 'read', body: 'Closes #12' }
+      )
+    ).toEqual([[null, [[1, 0], [2, 1]]]])
+  })
+
+  it("are in their own Feature's group on a tab that does not list their Parent PR", async () => {
+    const authored = authoredStack({ number: 2, base: 'store', head: 'read', body: 'Closes #12' })
+    const inbox = inboxStack({ number: 1, base: 'main', head: 'store', body: 'Closes #20' })
+    const app = stunt(fakeGitHub([checkResponse(authored, inbox)], { 'owner-1/repo-2': DECLARED }, FEATURES))
+
+    await app.check()
+
+    expect(tabs(await app.pageModel())).toEqual({
+      authoredPRs: [['Feature 1', [[2, 0]]]],
+      reviewInbox: [['Feature 2', [[1, 0]]]],
+    })
+  })
+
+  it("do not move their stack in a Feature, which is placed by its top-level PR's Ticket", async () => {
+    // Among Feature 1's Tickets #3 comes before #12, and a PR naming Feature 1
+    // itself comes last.
+    const authored = authoredStack(
+      { number: 1, base: 'main', head: 'store', body: 'Part of #1' },
+      { number: 2, base: 'store', head: 'read', body: 'Closes #3' },
+      { number: 5, base: 'main', head: 'docs', body: 'Closes #12' }
+    )
+    const app = stunt(
+      fakeGitHub([checkResponse(authored)], { 'owner-1/repo-2': DECLARED }, {
+        ...FEATURES,
+        'owner-1/repo-2#1': PARENTLESS,
+        'owner-1/repo-2#3': { ...PARENTED, url: 'https://github.com/owner-1/repo-2/issues/3', title: 'Ticket 2' },
+      })
+    )
+
+    await app.check()
+
+    expect(tabs(await app.pageModel()).authoredPRs).toEqual([['Feature 1', [[5, 0], [1, 0], [2, 1]]]])
+  })
+
+  it('leave top-level PRs the default order ties as GitHub lists them', async () => {
+    const inbox = inboxStack({ number: 20, base: 'main', head: 'store' }, { number: 10, base: 'main', head: 'docs' })
+
+    expect(tabs(await modelOf(checkResponse(NO_AUTHORED, inbox))).reviewInbox).toEqual([[null, [[20, 0], [10, 0]]]])
+  })
+
+  it('count toward the most recently updated PR that Features of one name are ordered by', async () => {
+    const authored = authoredStack(
+      { number: 1, base: 'main', head: 'store', body: 'Closes #20', updatedAt: '2026-10-28T12:00:00Z' },
+      { number: 2, base: 'store', head: 'read', body: '', updatedAt: '2026-10-31T12:00:00Z' },
+      { number: 3, base: 'main', head: 'docs', body: 'Closes #21', updatedAt: '2026-10-30T12:00:00Z' }
+    )
+    const feature = (number: number): Ticket => ({
+      ...PARENTLESS,
+      url: `https://github.com/owner-1/repo-2/issues/${number}`,
+      title: 'Feature 2',
+    })
+    const app = stunt(
+      fakeGitHub([checkResponse(authored)], { 'owner-1/repo-2': DECLARED }, {
+        'owner-1/repo-2#20': feature(20),
+        'owner-1/repo-2#21': feature(21),
+      })
+    )
+
+    await app.check()
+
+    expect(tabs(await app.pageModel()).authoredPRs).toEqual([
+      ['Feature 2', [[1, 0], [2, 1]]],
+      ['Feature 2', [[3, 0]]],
+    ])
+  })
+
+  it('in a state saved before branches were read are top-level until the next check', async () => {
+    const stack = [
+      { number: 1, base: 'main', head: 'store' },
+      { number: 2, base: 'store', head: 'read' },
+    ]
+    const requested = [
+      { number: 3, base: 'main', head: 'docs' },
+      { number: 4, base: 'docs', head: 'guide' },
+    ]
+    const response = checkResponse(authoredStack(...stack), inboxStack(...requested))
+    const app = stunt(fakeGitHub([response, response]))
+    await app.check()
+    const { authoredPRs, reviewInbox, ...saved } = await savedState()
+    const withoutBranches = (prs: unknown) => (prs as { branches: unknown }[]).map(({ branches: _branches, ...pr }) => pr)
+    await writeFile(
+      path.join(dir, 'data', 'state.json'),
+      JSON.stringify({ ...saved, authoredPRs: withoutBranches(authoredPRs), reviewInbox: withoutBranches(reviewInbox) })
+    )
+
+    expect(tabs(await app.pageModel())).toEqual({
+      authoredPRs: [[null, [[1, 0], [2, 0]]]],
+      reviewInbox: [[null, [[3, 0], [4, 0]]]],
+    })
+
+    await app.check()
+
+    expect(tabs(await app.pageModel())).toEqual({
+      authoredPRs: [[null, [[1, 0], [2, 1]]]],
+      reviewInbox: [[null, [[3, 0], [4, 1]]]],
+    })
   })
 })
 

@@ -26,6 +26,14 @@ _Avoid_: Review decision, approval state
 The combined result of every CI run and commit status reported on a PR's latest commit: passing, failing, or pending. A PR with nothing reported on its latest commit has no CI status.
 _Avoid_: Checks, check status, build status
 
+**Stacked PR**:
+An open PR whose base branch is the head branch of another open PR in the same repository, its Parent PR.
+_Avoid_: Child PR, dependent PR
+
+**Parent PR**:
+The open PR a Stacked PR is stacked on. It can be a Stacked PR itself, and several PRs can be stacked on it.
+_Avoid_: Base PR, upstream PR
+
 ### Features
 
 **Issue tracker**:
@@ -33,7 +41,7 @@ Where a repository keeps its features and tickets, as declared by that repositor
 _Avoid_: Backlog, project board
 
 **Feature**:
-A spec-sized unit of work in a repository's Issue tracker. Its tickets are shipped by PRs, and PRs are grouped under the Feature they ship.
+A spec-sized unit of work in a repository's Issue tracker. Its tickets are shipped by PRs, and PRs are grouped under the Feature they ship, except that a Stacked PR shown under its Parent PR is in its Parent PR's group.
 _Avoid_: Epic, project, initiative
 
 **Ticket**:
@@ -41,7 +49,7 @@ One implementation issue belonging to a Feature.
 _Avoid_: Task, story, sub-issue
 
 **Unfiled**:
-The group for PRs that cannot be linked to any Feature.
+The group for PRs that cannot be linked to any Feature, and the Stacked PRs shown under them.
 _Avoid_: Ungrouped, other, misc
 
 ### Notifications

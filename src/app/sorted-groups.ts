@@ -22,10 +22,21 @@ export type AuthoredPRColumn = 'pr' | 'updated'
 
 export type ReviewInboxColumn = 'pr' | 'requested'
 
-// `groups` with each group's PRs ordered by `sort`, by the number `keys`
-// give the sorted column, ties in the default order. The groups keep their
-// order.
-function sortedGroups<Row, Column extends string> (
+// A group's `prs` split before each top-level PR, so each part is one followed
+// by the PRs stacked on it.
+function stacks<Row extends { depth: number }> (prs: Row[]): Row[][] {
+  const parts: Row[][] = []
+  for (const pr of prs) {
+    if (pr.depth === 0) parts.push([pr])
+    else parts.at(-1)?.push(pr)
+  }
+  return parts
+}
+
+// `groups` with each group's top-level PRs ordered by `sort`, by the number
+// `keys` give the sorted column, ties in the default order, each followed by
+// the PRs stacked on it, as they were. The groups keep their order.
+function sortedGroups<Row extends { depth: number }, Column extends string> (
   groups: FeatureGroup<Row>[],
   sort: Sort<Column>,
   keys: Record<Column, (row: Row) => number>
@@ -33,8 +44,11 @@ function sortedGroups<Row, Column extends string> (
   if (sort === null) return groups
   const key = keys[sort.column]
   const sign = sort.direction === 'descending' ? -1 : 1
-  // Infinity minus Infinity is NaN, which sorting takes as a tie.
-  return groups.map((group) => ({ ...group, prs: group.prs.toSorted((a, b) => sign * (key(a) - key(b))) }))
+  return groups.map((group) => ({
+    ...group,
+    // Infinity minus Infinity is NaN, which sorting takes as a tie.
+    prs: stacks(group.prs).toSorted(([a], [b]) => sign * (key(a) - key(b))).flat(),
+  }))
 }
 
 // A repository's Authored PRs ordered by `sort` within their groups.

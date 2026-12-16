@@ -20,9 +20,15 @@ export type AuthoredPR = {
   // Its CI status, null when nothing is reported on its latest commit or the
   // token may not read it.
   ciStatus: CIStatus | null;
+  // Null when saved by a check that did not read them.
+  branches: Branches | null;
 }
 
 export type CIStatus = 'passing' | 'pending' | 'failing'
+
+// The branches of a PR, by name: the one it merges into, in its own
+// repository, and the one it merges, which is in a fork when `fromFork`.
+export type Branches = { base: string; head: string; fromFork: boolean }
 
 // An open PR with a direct Review request still pending for the viewer.
 export type ReviewInboxPR = {
@@ -41,6 +47,8 @@ export type ReviewInboxPR = {
   request: { by: string; requestedAt: string; waitingSince: string } | null;
   // Whether the viewer had submitted a review before the latest request.
   reRequest: boolean;
+  // Null when saved by a check that did not read them.
+  branches: Branches | null;
 }
 
 export type ReviewDecision = 'REVIEW_REQUIRED' | 'APPROVED' | 'CHANGES_REQUESTED'
@@ -118,6 +126,9 @@ fragment PR on PullRequest {
   body
   author { login }
   repository { nameWithOwner }
+  baseRefName
+  headRefName
+  isCrossRepository
   reviewDecision
   commits(last: 1) {
     nodes {
@@ -164,6 +175,10 @@ type PRNode = {
   body: string;
   author: { login: string } | null;
   repository: { nameWithOwner: string };
+  baseRefName: string;
+  headRefName: string;
+  // Whether the head branch is in a fork.
+  isCrossRepository: boolean;
   reviewDecision: ReviewDecision | null;
   // The latest commit, with the combined state of every CI run and commit
   // status on it, null when none is reported. Either is null when the token
@@ -288,6 +303,10 @@ function ticket (node: PRNode): number | null {
   return number === undefined ? null : Number(number)
 }
 
+function branches (node: PRNode): Branches {
+  return { base: node.baseRefName, head: node.headRefName, fromFork: node.isCrossRepository }
+}
+
 function authoredPR (node: PRNode): AuthoredPR {
   return {
     repository: node.repository.nameWithOwner,
@@ -306,6 +325,7 @@ function authoredPR (node: PRNode): AuthoredPR {
     }),
     ticket: ticket(node),
     ciStatus: ciStatus(node),
+    branches: branches(node),
   }
 }
 
@@ -358,6 +378,7 @@ function reviewInboxPR (node: InboxNode, viewer: string): ReviewInboxPR | undefi
       submittedReviews(node).some(
         (review) => review.author === viewer && Date.parse(review.submittedAt) < Date.parse(request.createdAt)
       ),
+    branches: branches(node),
   }
 }
 

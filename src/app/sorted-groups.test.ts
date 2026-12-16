@@ -9,8 +9,9 @@ import type {
 } from '../stunt/page-model.ts'
 import { nextSort, sortedAuthoredPRs, sortedReviewInbox } from './sorted-groups.ts'
 
-// An Authored PR row; only its number and when it was updated matter here.
-function authored (number: number, updatedAt: string): AuthoredPRRow {
+// An Authored PR row; only its number, when it was updated, and how deep it is
+// nested matter here.
+function authored (number: number, updatedAt: string, depth = 0): AuthoredPRRow {
   return {
     number,
     title: `PR ${number}`,
@@ -24,6 +25,7 @@ function authored (number: number, updatedAt: string): AuthoredPRRow {
     reviews: [],
     pendingReviewers: [],
     ciStatus: null,
+    depth,
   }
 }
 
@@ -88,11 +90,43 @@ describe('Authored PRs sorted by column', () => {
       [FEATURE_A, [4, 6, 8]],
     ])
   })
+
+  it('keep each stack together, placed by its top-level PR, its Stacked PRs in place', () => {
+    // #6 and #8 are stacked on #4, and #7 on #6. #8 was updated last of all,
+    // and #7 first.
+    const stacked: AuthoredPRGroup[] = [
+      {
+        feature: null,
+        prs: [
+          authored(5, '2026-11-02T00:00:00Z'),
+          authored(4, '2026-11-01T00:00:00Z'),
+          authored(6, '2026-10-30T00:00:00Z', 1),
+          authored(7, '2026-10-28T00:00:00Z', 2),
+          authored(8, '2026-11-03T00:00:00Z', 1),
+          authored(3, '2026-10-31T00:00:00Z'),
+        ],
+      },
+    ]
+
+    expect(numbers(sortedAuthoredPRs(stacked, { column: 'pr', direction: 'descending' }))).toEqual([
+      [null, [5, 4, 6, 7, 8, 3]],
+    ])
+    expect(numbers(sortedAuthoredPRs(stacked, { column: 'pr', direction: 'ascending' }))).toEqual([
+      [null, [3, 4, 6, 7, 8, 5]],
+    ])
+    expect(numbers(sortedAuthoredPRs(stacked, { column: 'updated', direction: 'descending' }))).toEqual([
+      [null, [5, 4, 6, 7, 8, 3]],
+    ])
+    expect(numbers(sortedAuthoredPRs(stacked, { column: 'updated', direction: 'ascending' }))).toEqual([
+      [null, [3, 4, 6, 7, 8, 5]],
+    ])
+  })
 })
 
-// A Review inbox row; only its number and since when its request has waited
-// matter here, null for a request too old to have been read.
-function inbox (number: number, waitingSince: string | null): ReviewInboxRow {
+// A Review inbox row; only its number, since when its request has waited, null
+// for a request too old to have been read, and how deep it is nested matter
+// here.
+function inbox (number: number, waitingSince: string | null, depth = 0): ReviewInboxRow {
   return {
     number,
     title: `PR ${number}`,
@@ -100,6 +134,7 @@ function inbox (number: number, waitingSince: string | null): ReviewInboxRow {
     author: 'user-2',
     request: waitingSince === null ? null : { by: 'user-2', ago: '', waitingSince },
     reRequest: false,
+    depth,
   }
 }
 
@@ -133,6 +168,34 @@ describe('the Review inbox sorted by column', () => {
     expect(numbers(sortedReviewInbox(INBOX, { column: 'requested', direction: 'ascending' }))).toEqual([
       [null, [11, 16, 12, 13]],
       [FEATURE_A, [15, 14]],
+    ])
+  })
+
+  it('keeps each stack together, placed by its top-level PR, its Stacked PRs in place', () => {
+    // #13 and #15 are stacked on #12.
+    const stacked: ReviewInboxGroup[] = [
+      {
+        feature: null,
+        prs: [
+          inbox(12, '2026-10-26T00:00:00Z'),
+          inbox(13, '2026-11-01T00:00:00Z', 1),
+          inbox(15, null, 1),
+          inbox(14, '2026-10-30T00:00:00Z'),
+        ],
+      },
+    ]
+
+    expect(numbers(sortedReviewInbox(stacked, { column: 'pr', direction: 'descending' }))).toEqual([
+      [null, [14, 12, 13, 15]],
+    ])
+    expect(numbers(sortedReviewInbox(stacked, { column: 'pr', direction: 'ascending' }))).toEqual([
+      [null, [12, 13, 15, 14]],
+    ])
+    expect(numbers(sortedReviewInbox(stacked, { column: 'requested', direction: 'descending' }))).toEqual([
+      [null, [14, 12, 13, 15]],
+    ])
+    expect(numbers(sortedReviewInbox(stacked, { column: 'requested', direction: 'ascending' }))).toEqual([
+      [null, [12, 13, 15, 14]],
     ])
   })
 })
