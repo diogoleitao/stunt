@@ -9,11 +9,13 @@ export type Stack<PR> = { top: PR; prs: { pr: PR; depth: number }[] }
 // The number of each Stacked PR's Parent PR, by the Stacked PR's own number,
 // among `prs`, open PRs of one repository. Of several PRs sharing a head
 // branch, the lowest-numbered is the Parent PR. A branch in a fork is not the
-// repository's branch of that name, so a PR from a fork is never one.
+// repository's branch of that name, so a PR from a fork is never one. Nor is a
+// PR from the default branch, such as a release: PRs are based on that branch
+// to merge into it, not to build on the release.
 export function parentPRs (prs: StackablePR[]): Map<number, number> {
   const byHead = new Map<string, number>()
   for (const { number, branches } of prs) {
-    if (branches === null || branches.fromFork) continue
+    if (branches === null || branches.fromFork || branches.fromDefault) continue
     byHead.set(branches.head, Math.min(number, byHead.get(branches.head) ?? number))
   }
   const parents = new Map<number, number>()

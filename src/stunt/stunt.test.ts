@@ -93,7 +93,7 @@ const THREAD_START: ReviewContent = { body: '', comments: { totalCount: 1, nodes
 // The recorded check responses predate the query reading PR bodies, latest
 // commits, and branches, so each PR in `data` gets an empty body, a latest
 // commit with nothing reported on it, and a branch of its own based on `main`,
-// unless a test gives it its own.
+// its repository's default branch, unless a test gives it its own.
 function withUnrecordedFields (data: Record<string, unknown>) {
   const prs = Object.entries(data).flatMap(([key, value]) => {
     if (key === 'authored' || key === 'inbox') {
@@ -108,6 +108,8 @@ function withUnrecordedFields (data: Record<string, unknown>) {
       const { number } = pr as { number: number }
       Object.assign(pr, { baseRefName: 'main', headRefName: `branch-${number}`, isCrossRepository: false })
     }
+    const { repository } = pr as { repository: object }
+    if (!('defaultBranchRef' in repository)) Object.assign(repository, { defaultBranchRef: { name: 'main' } })
   }
 }
 
@@ -2704,6 +2706,39 @@ describe('Stacked PRs', () => {
         { number: 2, base: 'store', head: 'read', body: 'Closes #12' }
       )
     ).toEqual([[null, [[1, 0], [2, 1]]]])
+  })
+
+  it.each<['authoredPRs' | 'reviewInbox', (...prs: GivenPR[]) => unknown]>([
+    ['authoredPRs', (...prs) => checkResponse(authoredStack(...prs))],
+    ['reviewInbox', (...prs) => checkResponse(NO_AUTHORED, inboxStack(...prs))],
+  ])('are never stacked in %s on a PR from the default branch, such as a release, which can be a Stacked PR itself', async (tab, response) => {
+    const prs = [
+      { number: 49, base: 'live', head: 'production', body: '' },
+      { number: 50, base: 'production', head: 'main', body: '' },
+      { number: 51, base: 'main', head: 'store', body: 'Closes #12' },
+      { number: 52, base: 'main', head: 'docs', body: 'Closes #20' },
+    ]
+    const app = stunt(fakeGitHub([response(...prs)], { 'owner-1/repo-2': DECLARED }, FEATURES))
+
+    await app.check()
+
+    expect(tabs(await app.pageModel())[tab]).toEqual([
+      [null, [[49, 0], [50, 1]]],
+      ['Feature 1', [[51, 0]]],
+      ['Feature 2', [[52, 0]]],
+    ])
+  })
+
+  it('show under their Parent PR when the token may not read the default branch', async () => {
+    const response = checkResponse(authoredStack(...STACK)) as unknown as {
+      data: { authored: { nodes: { repository: { defaultBranchRef?: null } }[] } };
+    }
+    const errors = response.data.authored.nodes.map(({ repository }, index) => {
+      repository.defaultBranchRef = null
+      return forbidden(['authored', 'nodes', index, 'repository', 'defaultBranchRef'])
+    })
+
+    expect(tabs(await modelOf({ ...response, errors })).authoredPRs).toEqual(NESTED)
   })
 
   it("are in their own Feature's group on a tab that does not list their Parent PR", async () => {

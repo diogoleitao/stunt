@@ -31,7 +31,7 @@ An open PR whose base branch is the head branch of another open PR in the same r
 _Avoid_: Child PR, dependent PR
 
 **Parent PR**:
-The open PR a Stacked PR is stacked on. It can be a Stacked PR itself, and several PRs can be stacked on it.
+The open PR a Stacked PR is stacked on. It can be a Stacked PR itself, and several PRs can be stacked on it. A PR from the repository's default branch, such as a release, is never one.
 _Avoid_: Base PR, upstream PR
 
 ### Features

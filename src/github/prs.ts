@@ -27,8 +27,10 @@ export type AuthoredPR = {
 export type CIStatus = 'passing' | 'pending' | 'failing'
 
 // The branches of a PR, by name: the one it merges into, in its own
-// repository, and the one it merges, which is in a fork when `fromFork`.
-export type Branches = { base: string; head: string; fromFork: boolean }
+// repository, and the one it merges, which is in a fork when `fromFork`, and
+// the repository's default branch when `fromDefault`, false when the token may
+// not read which branch that is.
+export type Branches = { base: string; head: string; fromFork: boolean; fromDefault: boolean }
 
 // An open PR with a direct Review request still pending for the viewer.
 export type ReviewInboxPR = {
@@ -125,7 +127,10 @@ fragment PR on PullRequest {
   updatedAt
   body
   author { login }
-  repository { nameWithOwner }
+  repository {
+    nameWithOwner
+    defaultBranchRef { name }
+  }
   baseRefName
   headRefName
   isCrossRepository
@@ -174,7 +179,8 @@ type PRNode = {
   updatedAt: string;
   body: string;
   author: { login: string } | null;
-  repository: { nameWithOwner: string };
+  // Its default branch is null when the token may not read it.
+  repository: { nameWithOwner: string; defaultBranchRef: { name: string } | null };
   baseRefName: string;
   headRefName: string;
   // Whether the head branch is in a fork.
@@ -255,10 +261,21 @@ function isRequestedReviewerForbidden (error: GraphQLError): boolean {
   )
 }
 
+// Whether GitHub refused to let the token read the default branch of a PR's
+// repository, which is read only to tell whether the PR is from it.
+function isDefaultBranchForbidden (error: GraphQLError): boolean {
+  return error.type === 'FORBIDDEN' && error.path?.includes('defaultBranchRef') === true
+}
+
 // The errors a check leaves out: the PR, or the part of it GitHub refused, is
 // null in their place.
 function isIgnored (error: GraphQLError): boolean {
-  return isCIStatusForbidden(error) || isSearchedPRForbidden(error) || isRequestedReviewerForbidden(error)
+  return (
+    isCIStatusForbidden(error) ||
+    isSearchedPRForbidden(error) ||
+    isRequestedReviewerForbidden(error) ||
+    isDefaultBranchForbidden(error)
+  )
 }
 
 // A check query's data, and the errors on the PRs its searches skipped.
@@ -304,7 +321,12 @@ function ticket (node: PRNode): number | null {
 }
 
 function branches (node: PRNode): Branches {
-  return { base: node.baseRefName, head: node.headRefName, fromFork: node.isCrossRepository }
+  return {
+    base: node.baseRefName,
+    head: node.headRefName,
+    fromFork: node.isCrossRepository,
+    fromDefault: !node.isCrossRepository && node.headRefName === node.repository.defaultBranchRef?.name,
+  }
 }
 
 function authoredPR (node: PRNode): AuthoredPR {
