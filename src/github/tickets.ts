@@ -40,10 +40,11 @@ fragment Ticket on Issue {
 }`
 }
 
+// A sub-issue the token may not read is null.
 type IssueNode = {
   url: string;
   title: string;
-  parent: { url: string; title: string; subIssues: { nodes: { url: string }[] } } | null;
+  parent: { url: string; title: string; subIssues: { nodes: ({ url: string } | null)[] } } | null;
 }
 
 // A repository or issue GitHub does not find, or the token may not read, is
@@ -82,7 +83,7 @@ export async function fetchTickets (github: GitHubClient, tickets: PRRef[]): Pro
           : {
               url: issue.parent.url,
               title: issue.parent.title,
-              subIssues: issue.parent.subIssues.nodes.map((node) => node.url),
+              subIssues: issue.parent.subIssues.nodes.flatMap((node) => (node === null ? [] : [node.url])),
             },
     })
   })

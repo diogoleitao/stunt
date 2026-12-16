@@ -176,6 +176,11 @@ function fakeGitHub (
           data[`ticket${i}`] = ticket === FORBIDDEN ? null : { issue: ticket === NOT_FOUND ? null : ticket }
           if (ticket === NOT_FOUND) errors.push({ ...ticketsFull.errors[0], path: [`ticket${i}`, 'issue'] })
           if (ticket === FORBIDDEN) errors.push(forbidden([`ticket${i}`]))
+          // A sub-issue the token may not read is null.
+          const subIssues: unknown[] = typeof ticket === 'object' ? (ticket.parent?.subIssues.nodes ?? []) : []
+          subIssues.forEach((subIssue, index) => {
+            if (subIssue === null) errors.push(forbidden([`ticket${i}`, 'issue', 'parent', 'subIssues', 'nodes', index]))
+          })
         }
         return structuredClone(errors.length === 0 ? { data } : { data, errors })
       }
@@ -2281,6 +2286,28 @@ describe('Feature grouping in a GitHub repository', () => {
         'owner-1/repo-2#12': PARENTED,
         'owner-1/repo-2#1': PARENTLESS,
         'owner-1/repo-2#3': { ...PARENTED, url: 'https://github.com/owner-1/repo-2/issues/3', title: 'Ticket 2' },
+      })
+    )
+
+    await app.check()
+
+    expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
+      { feature: 'Feature 1', prs: rows('owner-1/repo-2', 9968, 10420, 10412) },
+    ])
+  })
+
+  it("orders a Feature's PRs by its Tickets the token may read, leaving out a sub-issue it may not read", async () => {
+    const response = structuredClone(authoredFull)
+    withBody('Closes #12')(response.data.authored.nodes.find((pr) => pr.number === 10420) as object)
+    withBody('Part of #1')(response.data.authored.nodes.find((pr) => pr.number === 10412) as object)
+    withBody('Closes #3')(response.data.authored.nodes.find((pr) => pr.number === 9968) as object)
+    // Feature 1's first sub-issue, before #3 and #12, is one the token may not read.
+    const parent = { ...PARENTED.parent, subIssues: { nodes: [null, ...PARENTED.parent.subIssues.nodes] } }
+    const app = stunt(
+      fakeGitHub([checkResponse(response)], GITHUB_TRACKER, {
+        'owner-1/repo-2#12': { ...PARENTED, parent } as Ticket,
+        'owner-1/repo-2#1': PARENTLESS,
+        'owner-1/repo-2#3': { ...PARENTED, url: 'https://github.com/owner-1/repo-2/issues/3', title: 'Ticket 2', parent } as Ticket,
       })
     )
 
