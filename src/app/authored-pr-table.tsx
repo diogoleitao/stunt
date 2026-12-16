@@ -22,15 +22,15 @@ const STATE_STYLES: Record<ReviewStatus | ReviewRow['state'] | ReviewerRow['stat
   'review required': 'border-border text-muted-foreground',
   approved: 'border-emerald-600/30 bg-emerald-600/10 text-emerald-700 dark:text-emerald-400',
   'changes requested': 'border-destructive/30 bg-destructive/10 text-destructive',
-  commented: 'border-border text-muted-foreground',
+  commented: 'border-yellow-500/40 bg-yellow-500/15 text-yellow-800 dark:text-yellow-400',
   dismissed: 'border-border text-muted-foreground line-through',
   pending: 'border-dashed border-border text-muted-foreground',
 }
 
 // A repository's Authored PRs, under their Feature headings, sorted within
-// them by PR or Updated when that heading is clicked. A row shows where each
-// reviewer stands. Opening a row shows each reviewer's latest review and who a
-// review is still requested from.
+// them by PR or Updated when that heading is clicked. The colour of a
+// reviewer's badge in a row shows where they stand. Opening a row shows each
+// reviewer's latest review and who a review is still requested from.
 export function AuthoredPRTable ({ groups }: { groups: AuthoredPRGroup[] }) {
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set())
   const [sort, setSort] = useState<Sort<AuthoredPRColumn>>(null)
@@ -155,7 +155,7 @@ function Reviewers ({ pr }: { pr: AuthoredPRRow }) {
   return (
     <div className='flex flex-wrap gap-1'>
       {pr.reviewers.map(({ reviewer, state }) => (
-        <Badge key={reviewer} className={STATE_STYLES[state]}>{`${reviewer} ${state}`}</Badge>
+        <Badge key={reviewer} className={STATE_STYLES[state]} state={state}>{reviewer}</Badge>
       ))}
     </div>
   )
