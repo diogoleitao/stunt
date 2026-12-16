@@ -1,7 +1,7 @@
 import type { GitHubClient } from './client.ts'
 import { dataOf, type GraphQLError } from './graphql.ts'
 
-export type AssignedPR = {
+export type AuthoredPR = {
   repository: string;
   number: number;
   title: string;
@@ -15,9 +15,6 @@ export type AssignedPR = {
   reviews: Review[];
   // Who a review is still requested from: user logins and team slugs.
   pendingReviewers: string[];
-  // Someone else authored it, and a direct Review request for the viewer is
-  // pending on it or the viewer never submitted a review on it.
-  pendingReview: boolean;
   // The issue its body names as its Ticket, null when it names none.
   ticket: number | null;
   // Its CI status, null when nothing is reported on its latest commit or the
@@ -63,19 +60,19 @@ const PAGE_SIZE = 100
 // A PR by its repository and number.
 export type PRRef = { repository: string; number: number }
 
-// The searches of one check: every open PR listing the viewer as an
-// assignee, drafts included, whoever authored it, and every open PR with a
-// Review request for the viewer.
-const ASSIGNED_SEARCH = 'is:pr is:open assignee:@me'
+// The searches of one check: every open PR the viewer authored, drafts
+// included, whoever is assigned to it, and every open PR with a Review
+// request for the viewer.
+const AUTHORED_SEARCH = 'is:pr is:open author:@me'
 const INBOX_SEARCH = 'is:pr is:open user-review-requested:@me'
 
 // One check: the viewer and both searches. The search index lags behind
 // merges, closes, and withdrawn requests, so each PR's own state and pending
 // requests are fetched too. A page that overflows is followed by querying
 // only its own search.
-const CHECK_QUERY = `query Check($first: Int!, $assigned: Boolean!, $assignedSearch: String!, $assignedAfter: String, $inbox: Boolean!, $inboxSearch: String!, $inboxAfter: String) {
+const CHECK_QUERY = `query Check($first: Int!, $authored: Boolean!, $authoredSearch: String!, $authoredAfter: String, $inbox: Boolean!, $inboxSearch: String!, $inboxAfter: String) {
   viewer { login }
-  assigned: search(query: $assignedSearch, type: ISSUE, first: $first, after: $assignedAfter) @include(if: $assigned) {
+  authored: search(query: $authoredSearch, type: ISSUE, first: $first, after: $authoredAfter) @include(if: $authored) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest { ...PR }
@@ -208,7 +205,7 @@ type SearchPage<Node> = {
 
 type CheckData = {
   viewer: { login: string };
-  assigned?: SearchPage<PRNode>;
+  authored?: SearchPage<PRNode>;
   inbox?: SearchPage<InboxNode>;
 }
 
@@ -258,8 +255,7 @@ function ticket (node: PRNode): number | null {
   return number === undefined ? null : Number(number)
 }
 
-function assignedPR (node: PRNode, viewer: string): AssignedPR {
-  const reviews = submittedReviews(node)
+function authoredPR (node: PRNode): AuthoredPR {
   return {
     repository: node.repository.nameWithOwner,
     number: node.number,
@@ -269,15 +265,12 @@ function assignedPR (node: PRNode, viewer: string): AssignedPR {
     draft: node.isDraft,
     updatedAt: node.updatedAt,
     reviewDecision: node.reviewDecision,
-    reviews,
+    reviews: submittedReviews(node),
     // A request whose reviewer the viewer cannot see has no reviewer.
     pendingReviewers: node.reviewRequests.nodes.flatMap(({ requestedReviewer: reviewer }) => {
       if (reviewer === null) return []
       return [reviewer.__typename === 'Team' ? reviewer.combinedSlug : reviewer.login]
     }),
-    pendingReview:
-      login(node.author) !== viewer &&
-      (isRequested(node, viewer) || !reviews.some((review) => review.author === viewer)),
     ticket: ticket(node),
     ciStatus: ciStatus(node),
   }
@@ -337,7 +330,7 @@ function reviewInboxPR (node: InboxNode, viewer: string): ReviewInboxPR | undefi
 
 // What a check saw.
 export type CheckedPRs = {
-  assignedPRs: AssignedPR[];
+  authoredPRs: AuthoredPR[];
   reviewInbox: ReviewInboxPR[];
 }
 
@@ -360,34 +353,34 @@ export async function fetchPRs (
     throw new Error(`not a repository name: ${JSON.stringify(repository)}`)
   }
   const within = repository === undefined ? '' : ` repo:${repository}`
-  const assigned: PRNode[] = []
+  const authored: PRNode[] = []
   const inbox: InboxNode[] = []
-  const assignedPaging: Paging = { more: true, after: null }
+  const authoredPaging: Paging = { more: true, after: null }
   const inboxPaging: Paging = { more: true, after: null }
   let viewer = ''
-  while (assignedPaging.more || inboxPaging.more) {
-    const withAssigned = assignedPaging.more
+  while (authoredPaging.more || inboxPaging.more) {
+    const withAuthored = authoredPaging.more
     const withInbox = inboxPaging.more
     const data = decode(
       await github.graphql(CHECK_QUERY, {
         first: PAGE_SIZE,
-        assigned: withAssigned,
-        assignedSearch: ASSIGNED_SEARCH + within,
-        assignedAfter: assignedPaging.after,
+        authored: withAuthored,
+        authoredSearch: AUTHORED_SEARCH + within,
+        authoredAfter: authoredPaging.after,
         inbox: withInbox,
         inboxSearch: INBOX_SEARCH + within,
         inboxAfter: inboxPaging.after,
       })
     )
     viewer = data.viewer.login
-    if (withAssigned) follow(assignedPaging, data.assigned, assigned)
+    if (withAuthored) follow(authoredPaging, data.authored, authored)
     if (withInbox) follow(inboxPaging, data.inbox, inbox)
   }
   const open = (node: PRNode) => node.state === 'OPEN'
   return {
     viewer,
     prs: {
-      assignedPRs: assigned.filter(open).map((node) => assignedPR(node, viewer)),
+      authoredPRs: authored.filter(open).map(authoredPR),
       reviewInbox: inbox
         .filter(open)
         .map((node) => reviewInboxPR(node, viewer))

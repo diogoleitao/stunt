@@ -3,7 +3,7 @@
     "viewer": {
       "login": "user-1"
     },
-    "assigned": {
+    "authored": {
       "pageInfo": {
         "hasNextPage": true,
         "endCursor": "Y3Vyc29yOjU="
@@ -13,7 +13,7 @@
           "number": 28,
           "state": "OPEN",
           "isDraft": false,
-          "title": "Assigned PR 8",
+          "title": "Authored PR 8",
           "url": "https://github.com/owner-2/repo-4/pull/28",
           "updatedAt": "2026-11-02T09:39:38Z",
           "author": {
@@ -49,7 +49,7 @@
           "number": 27,
           "state": "OPEN",
           "isDraft": false,
-          "title": "Assigned PR 7",
+          "title": "Authored PR 7",
           "url": "https://github.com/owner-2/repo-4/pull/27",
           "updatedAt": "2026-11-02T09:16:05Z",
           "author": {
@@ -85,7 +85,7 @@
           "number": 25,
           "state": "OPEN",
           "isDraft": false,
-          "title": "Assigned PR 6",
+          "title": "Authored PR 6",
           "url": "https://github.com/owner-2/repo-4/pull/25",
           "updatedAt": "2026-11-02T09:14:42Z",
           "author": {
@@ -154,7 +154,7 @@
           "number": 10420,
           "state": "OPEN",
           "isDraft": false,
-          "title": "Assigned PR 3",
+          "title": "Authored PR 3",
           "url": "https://github.com/owner-1/repo-2/pull/10420",
           "updatedAt": "2026-10-30T17:15:20Z",
           "author": {
@@ -200,7 +200,7 @@
           "number": 10412,
           "state": "OPEN",
           "isDraft": false,
-          "title": "Assigned PR 2",
+          "title": "Authored PR 2",
           "url": "https://github.com/owner-1/repo-2/pull/10412",
           "updatedAt": "2026-10-29T15:32:37Z",
           "author": {

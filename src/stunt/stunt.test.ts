@@ -6,12 +6,12 @@ import type { GitHubClient } from '../github/client.ts'
 import type { Notification } from './notifications.ts'
 import { openStunt } from './stunt.ts'
 // Recorded from the real query against a live account, then stripped of
-// logins, owners, repository names, and titles. The two Assigned PR pages
+// logins, owners, repository names, and titles. The two Authored PR pages
 // were recorded with a page size of 5. The Review inbox was recorded apart,
 // with the viewer, by a later version of the query that also asks for it.
-import assignedFull from './fixtures/assigned-prs-full.json' with { type: 'json' }
-import assignedPage1 from './fixtures/assigned-prs-page-1.json' with { type: 'json' }
-import assignedPage2 from './fixtures/assigned-prs-page-2.json' with { type: 'json' }
+import authoredFull from './fixtures/authored-prs-full.json' with { type: 'json' }
+import authoredPage1 from './fixtures/authored-prs-page-1.json' with { type: 'json' }
+import authoredPage2 from './fixtures/authored-prs-page-2.json' with { type: 'json' }
 import inboxFull from './fixtures/review-inbox.json' with { type: 'json' }
 // Recorded and stripped the same way, by the query for the Issue tracker
 // declaration on the default branch of a repository that has one, of one that
@@ -86,7 +86,7 @@ const THREAD_START: ReviewContent = { body: '', comments: { totalCount: 1, nodes
 // nothing reported on it, unless a test gives it its own.
 function withUnrecordedFields (data: Record<string, unknown>) {
   const prs = Object.entries(data).flatMap(([key, value]) => {
-    if (key === 'assigned' || key === 'inbox') return (value as { nodes: object[] } | undefined)?.nodes ?? []
+    if (key === 'authored' || key === 'inbox') return (value as { nodes: object[] } | undefined)?.nodes ?? []
     return []
   })
   for (const pr of prs) {
@@ -238,35 +238,35 @@ async function writeConfig (config: unknown) {
 
 type Recorded = { data: object }
 
-// The recorded Review inbox, emptied, for checks about Assigned PRs alone.
+// The recorded Review inbox, emptied, for checks about Authored PRs alone.
 const NO_INBOX = { data: { ...inboxFull.data, inbox: { ...inboxFull.data.inbox, nodes: [] } } }
 
-// The recorded Assigned PRs, emptied, for checks about Review requests alone.
-const NO_ASSIGNED = { data: { ...assignedFull.data, assigned: { ...assignedFull.data.assigned, nodes: [] } } }
+// The recorded Authored PRs, emptied, for checks about Review requests alone.
+const NO_AUTHORED = { data: { ...authoredFull.data, authored: { ...authoredFull.data.authored, nodes: [] } } }
 
 type RecordedInboxPR = (typeof inboxFull)['data']['inbox']['nodes'][number]
 
-// One check's response: recorded Assigned PRs and a recorded Review inbox,
+// One check's response: recorded Authored PRs and a recorded Review inbox,
 // which were recorded apart.
-function checkResponse (assigned: Recorded, inbox: Recorded = NO_INBOX) {
-  return { data: { ...assigned.data, ...inbox.data } }
+function checkResponse (authored: Recorded, inbox: Recorded = NO_INBOX) {
+  return { data: { ...authored.data, ...inbox.data } }
 }
 
 // The recorded full response, without the PRs that were merged or closed.
 function withoutPRs (...numbers: number[]) {
-  const response = structuredClone(assignedFull)
-  response.data.assigned.nodes = response.data.assigned.nodes.filter(
+  const response = structuredClone(authoredFull)
+  response.data.authored.nodes = response.data.authored.nodes.filter(
     (node) => !numbers.includes(node.number)
   )
   return response
 }
 
-type RecordedPR = (typeof assignedFull)['data']['assigned']['nodes'][number]
+type RecordedPR = (typeof authoredFull)['data']['authored']['nodes'][number]
 
 // The recorded full response, with PR `number` changed by `change`.
 function withPR (number: number, change: (pr: RecordedPR) => void) {
-  const response = structuredClone(assignedFull)
-  const pr = response.data.assigned.nodes.find((node) => node.number === number)
+  const response = structuredClone(authoredFull)
+  const pr = response.data.authored.nodes.find((node) => node.number === number)
   if (pr === undefined) throw new Error(`no recorded PR #${number}`)
   change(pr)
   return response
@@ -310,7 +310,7 @@ function requested (actor: string, reviewer: string, createdAt: string) {
   return { createdAt, actor: { login: actor }, requestedReviewer: { __typename: 'User', login: reviewer } }
 }
 
-// Adds `reviews` after the recorded reviews of Assigned PR `pr`.
+// Adds `reviews` after the recorded reviews of Authored PR `pr`.
 function addReviews (pr: RecordedPR, ...reviews: ReturnType<typeof review>[]) {
   (pr.reviews.nodes as unknown[]).push(...reviews)
 }
@@ -321,20 +321,20 @@ function shown ({ repository, title, body }: Notification) {
   return { repository, title, body }
 }
 
-// The Assigned PR row for PR `number` after one check returning the Assigned
-// PRs in `assigned`.
-async function rowOf (assigned: Recorded, number: number) {
-  const row = (await modelOf(checkResponse(assigned))).repositories
-    .flatMap((repository) => repository.assignedPRs.flatMap((group) => group.prs))
+// The Authored PR row for PR `number` after one check returning the Authored
+// PRs in `authored`.
+async function rowOf (authored: Recorded, number: number) {
+  const row = (await modelOf(checkResponse(authored))).repositories
+    .flatMap((repository) => repository.authoredPRs.flatMap((group) => group.prs))
     .find((pr) => pr.number === number)
-  if (row === undefined) throw new Error(`no Assigned PR row for #${number}`)
+  if (row === undefined) throw new Error(`no Authored PR row for #${number}`)
   return row
 }
 
 // The Review inbox of `repository` after one check returning the Review inbox
 // in `inbox`.
 async function inboxOf (inbox: Recorded, repository: string) {
-  return inboxRows(await modelOf(checkResponse(assignedFull, inbox)), repository)
+  return inboxRows(await modelOf(checkResponse(authoredFull, inbox)), repository)
 }
 
 // The Review inbox rows of `repository` in `model`, in order across their
@@ -361,30 +361,29 @@ async function modelOf (response: unknown) {
   return reference.pageModel()
 }
 
-// Assigned PR rows grouped as a repository with no Feature shows them: all
+// Authored PR rows grouped as a repository with no Feature shows them: all
 // under Unfiled.
 function unfiled<Row> (...prs: Row[]) {
   return [{ feature: null, prs }]
 }
 
-// The page model after one check of assigned-prs-full.json at NOW.
-const ALL_ASSIGNED = {
+// The page model after one check of authored-prs-full.json at NOW.
+const ALL_AUTHORED = {
   checkedAt: '2026-11-01T12:00:00.000Z',
   repositories: [
     {
       name: 'owner-1/repo-1',
-      // No clone and no declaration on GitHub: every Assigned PR is Unfiled.
+      // No clone and no declaration on GitHub: every Authored PR is Unfiled.
       issueTracker: null,
-      counts: { assignedPRs: 1, reviewInbox: 0 },
+      counts: { authoredPRs: 1, reviewInbox: 0 },
       reviewInbox: [],
-      assignedPRs: unfiled(
+      authoredPRs: unfiled(
         {
           number: 136,
-          title: 'Assigned PR 1',
+          title: 'Authored PR 1',
           url: 'https://github.com/owner-1/repo-1/pull/136',
           author: 'user-1',
           draft: false,
-          pendingReview: false,
           reviewStatus: 'changes requested',
           updatedAgo: '15 days ago',
           updatedAt: '2026-10-16T14:23:50Z',
@@ -398,16 +397,15 @@ const ALL_ASSIGNED = {
     {
       name: 'owner-1/repo-2',
       issueTracker: null,
-      counts: { assignedPRs: 3, reviewInbox: 0 },
+      counts: { authoredPRs: 3, reviewInbox: 0 },
       reviewInbox: [],
-      assignedPRs: unfiled(
+      authoredPRs: unfiled(
         {
           number: 10420,
-          title: 'Assigned PR 3',
+          title: 'Authored PR 3',
           url: 'https://github.com/owner-1/repo-2/pull/10420',
           author: 'user-1',
           draft: false,
-          pendingReview: false,
           reviewStatus: 'review required',
           updatedAgo: '1 day ago',
           updatedAt: '2026-10-30T17:15:20Z',
@@ -418,11 +416,10 @@ const ALL_ASSIGNED = {
         },
         {
           number: 10412,
-          title: 'Assigned PR 2',
+          title: 'Authored PR 2',
           url: 'https://github.com/owner-1/repo-2/pull/10412',
           author: 'user-1',
           draft: false,
-          pendingReview: false,
           reviewStatus: 'review required',
           updatedAgo: '2 days ago',
           updatedAt: '2026-10-29T15:32:37Z',
@@ -433,11 +430,10 @@ const ALL_ASSIGNED = {
         },
         {
           number: 9968,
-          title: 'Assigned PR 4',
+          title: 'Authored PR 4',
           url: 'https://github.com/owner-1/repo-2/pull/9968',
           author: 'user-1',
           draft: false,
-          pendingReview: false,
           reviewStatus: 'changes requested',
           updatedAgo: '15 days ago',
           updatedAt: '2026-10-16T14:23:42Z',
@@ -457,17 +453,16 @@ const ALL_ASSIGNED = {
     {
       name: 'owner-1/repo-3',
       issueTracker: null,
-      counts: { assignedPRs: 1, reviewInbox: 0 },
+      counts: { authoredPRs: 1, reviewInbox: 0 },
       reviewInbox: [],
-      assignedPRs: unfiled(
-        // Assigned PRs include drafts.
+      authoredPRs: unfiled(
+        // Authored PRs include drafts.
         {
           number: 381,
-          title: 'Assigned PR 5',
+          title: 'Authored PR 5',
           url: 'https://github.com/owner-1/repo-3/pull/381',
           author: 'user-1',
           draft: true,
-          pendingReview: false,
           reviewStatus: 'review required',
           updatedAgo: '5 days ago',
           updatedAt: '2026-10-26T15:56:29Z',
@@ -481,18 +476,17 @@ const ALL_ASSIGNED = {
     {
       name: 'owner-2/repo-4',
       issueTracker: null,
-      counts: { assignedPRs: 3, reviewInbox: 0 },
+      counts: { authoredPRs: 3, reviewInbox: 0 },
       reviewInbox: [],
       // Reviewed after NOW, by when they were recorded, so those times read
       // as just now.
-      assignedPRs: unfiled(
+      authoredPRs: unfiled(
         {
           number: 28,
-          title: 'Assigned PR 8',
+          title: 'Authored PR 8',
           url: 'https://github.com/owner-2/repo-4/pull/28',
           author: 'user-1',
           draft: false,
-          pendingReview: false,
           reviewStatus: 'review required',
           updatedAgo: 'just now',
           updatedAt: '2026-11-02T09:39:38Z',
@@ -503,11 +497,10 @@ const ALL_ASSIGNED = {
         },
         {
           number: 27,
-          title: 'Assigned PR 7',
+          title: 'Authored PR 7',
           url: 'https://github.com/owner-2/repo-4/pull/27',
           author: 'user-1',
           draft: false,
-          pendingReview: false,
           reviewStatus: 'review required',
           updatedAgo: 'just now',
           updatedAt: '2026-11-02T09:16:05Z',
@@ -518,11 +511,10 @@ const ALL_ASSIGNED = {
         },
         {
           number: 25,
-          title: 'Assigned PR 6',
+          title: 'Authored PR 6',
           url: 'https://github.com/owner-2/repo-4/pull/25',
           author: 'user-1',
           draft: false,
-          pendingReview: false,
           reviewStatus: 'approved',
           updatedAgo: 'just now',
           updatedAt: '2026-11-02T09:14:42Z',
@@ -538,58 +530,59 @@ const ALL_ASSIGNED = {
     {
       owner: 'owner-1',
       repositories: [
-        { name: 'owner-1/repo-1', counts: { assignedPRs: 1, reviewInbox: 0 } },
-        { name: 'owner-1/repo-2', counts: { assignedPRs: 3, reviewInbox: 0 } },
-        { name: 'owner-1/repo-3', counts: { assignedPRs: 1, reviewInbox: 0 } },
+        { name: 'owner-1/repo-1', counts: { authoredPRs: 1, reviewInbox: 0 } },
+        { name: 'owner-1/repo-2', counts: { authoredPRs: 3, reviewInbox: 0 } },
+        { name: 'owner-1/repo-3', counts: { authoredPRs: 1, reviewInbox: 0 } },
       ],
     },
     {
       owner: 'owner-2',
-      repositories: [{ name: 'owner-2/repo-4', counts: { assignedPRs: 3, reviewInbox: 0 } }],
+      repositories: [{ name: 'owner-2/repo-4', counts: { authoredPRs: 3, reviewInbox: 0 } }],
     },
   ],
 }
 
 describe('a check', () => {
-  it('lists every repository with an Assigned PR, and its Assigned PRs, most recently updated first', async () => {
-    const app = stunt(fakeGitHub([checkResponse(assignedFull)]))
+  // The query reads no assignees, so a PR with none shows like any other.
+  it('lists every repository with an Authored PR, and its Authored PRs, most recently updated first, whoever is assigned to them', async () => {
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
 
     await app.check()
 
-    expect(await app.pageModel()).toEqual(ALL_ASSIGNED)
+    expect(await app.pageModel()).toEqual(ALL_AUTHORED)
   })
 
-  it('makes one query when the first pages hold every Assigned PR and the whole Review inbox', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull, inboxFull)])
+  it('makes one query when the first pages hold every Authored PR and the whole Review inbox', async () => {
+    const github = fakeGitHub([checkResponse(authoredFull, inboxFull)])
 
     await stunt(github).check()
 
     expect(github.calls).toHaveLength(1)
     expect(github.calls[0].variables).toMatchObject({
-      assignedSearch: 'is:pr is:open assignee:@me',
+      authoredSearch: 'is:pr is:open author:@me',
       inboxSearch: 'is:pr is:open user-review-requested:@me',
     })
   })
 
-  it('follows the next page of Assigned PRs alone when that page overflows', async () => {
+  it('follows the next page of Authored PRs alone when that page overflows', async () => {
     const github = fakeGitHub([
-      checkResponse(assignedPage1),
+      checkResponse(authoredPage1),
       // A follow-up query asks for the viewer and the overflowing search only.
-      checkResponse(assignedPage2, { data: { viewer: inboxFull.data.viewer } }),
+      checkResponse(authoredPage2, { data: { viewer: inboxFull.data.viewer } }),
     ])
     const app = stunt(github)
 
     await app.check()
 
     expect(github.calls.map((call) => call.variables)).toMatchObject([
-      { assigned: true, assignedAfter: null, inbox: true, inboxAfter: null },
-      { assigned: true, assignedAfter: 'Y3Vyc29yOjU=', inbox: false },
+      { authored: true, authoredAfter: null, inbox: true, inboxAfter: null },
+      { authored: true, authoredAfter: 'Y3Vyc29yOjU=', inbox: false },
     ])
-    expect(await app.pageModel()).toEqual(ALL_ASSIGNED)
+    expect(await app.pageModel()).toEqual(ALL_AUTHORED)
   })
 
   it('drops a PR merged or closed since the last check, and a repository left with none', async () => {
-    const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(withoutPRs(10412, 136))]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull), checkResponse(withoutPRs(10412, 136))]))
 
     await app.check()
     await app.check()
@@ -600,12 +593,12 @@ describe('a check', () => {
       'owner-1/repo-3',
       'owner-2/repo-4',
     ])
-    expect(repositories[0].assignedPRs.flatMap((group) => group.prs).map((pr) => pr.number)).toEqual([10420, 9968])
+    expect(repositories[0].authoredPRs.flatMap((group) => group.prs).map((pr) => pr.number)).toEqual([10420, 9968])
   })
 
   it('drops a PR the search still returns after it was merged or closed', async () => {
-    const lagging = structuredClone(assignedFull)
-    for (const node of lagging.data.assigned.nodes) {
+    const lagging = structuredClone(authoredFull)
+    for (const node of lagging.data.authored.nodes) {
       if (node.number === 10412) node.state = 'MERGED'
       if (node.number === 136) node.state = 'CLOSED'
     }
@@ -617,9 +610,9 @@ describe('a check', () => {
   })
 
   it('keeps what the last check saw across restarts', async () => {
-    await stunt(fakeGitHub([checkResponse(assignedFull)])).check()
+    await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
 
-    expect(await stunt(fakeGitHub([])).pageModel()).toEqual(ALL_ASSIGNED)
+    expect(await stunt(fakeGitHub([])).pageModel()).toEqual(ALL_AUTHORED)
   })
 
   it('shows nothing before the first check', async () => {
@@ -630,13 +623,13 @@ describe('a check', () => {
     await mkdir(path.join(dir, 'data'), { recursive: true })
     await writeFile(
       path.join(dir, 'data', 'state.json'),
-      JSON.stringify({ baseline: '2026-10-01T12:00:00.000Z', tasks: [{ id: 'review-1', state: 'open' }], assignedPRs: [], reviewInbox: [] })
+      JSON.stringify({ baseline: '2026-10-01T12:00:00.000Z', tasks: [{ id: 'review-1', state: 'open' }], authoredPRs: [], reviewInbox: [] })
     )
-    const app = stunt(fakeGitHub([checkResponse(assignedFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
 
     await app.check()
 
-    expect(await app.pageModel()).toEqual(ALL_ASSIGNED)
+    expect(await app.pageModel()).toEqual(ALL_AUTHORED)
   })
 
   it('fails on a GitHub error', async () => {
@@ -646,20 +639,20 @@ describe('a check', () => {
   })
 
   it("keeps the last check's PRs when a check fails", async () => {
-    const app = stunt(fakeGitHub([checkResponse(assignedFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
 
     await app.check()
     await expect(app.check()).rejects.toThrow('no recorded response left')
 
-    expect(await app.pageModel()).toEqual(ALL_ASSIGNED)
+    expect(await app.pageModel()).toEqual(ALL_AUTHORED)
   })
 })
 
-// A check's response holding only the Assigned PRs and Review inbox PRs of
+// A check's response holding only the Authored PRs and Review inbox PRs of
 // `repository`, as GitHub answers a Repository check of it.
 function inRepository (response: { data: Record<string, unknown> }, repository: string) {
   const restricted = structuredClone(response)
-  for (const key of ['assigned', 'inbox']) {
+  for (const key of ['authored', 'inbox']) {
     const page = restricted.data[key] as { nodes: { repository: { nameWithOwner: string } }[] } | undefined
     if (page !== undefined) page.nodes = page.nodes.filter((node) => node.repository.nameWithOwner === repository)
   }
@@ -667,23 +660,23 @@ function inRepository (response: { data: Record<string, unknown> }, repository: 
 }
 
 describe('a Repository check', () => {
-  it('asks GitHub only for the Assigned PRs and the Review inbox of its repository', async () => {
-    const github = fakeGitHub([inRepository(checkResponse(assignedFull, inboxFull), 'owner-1/repo-2')])
+  it('asks GitHub only for the Authored PRs and the Review inbox of its repository', async () => {
+    const github = fakeGitHub([inRepository(checkResponse(authoredFull, inboxFull), 'owner-1/repo-2')])
 
     await stunt(github).checkRepository('owner-1/repo-2')
 
     expect(github.calls).toHaveLength(1)
     expect(github.calls[0].variables).toMatchObject({
-      assignedSearch: 'is:pr is:open assignee:@me repo:owner-1/repo-2',
+      authoredSearch: 'is:pr is:open author:@me repo:owner-1/repo-2',
       inboxSearch: 'is:pr is:open user-review-requested:@me repo:owner-1/repo-2',
     })
   })
 
   it('replaces what the last check saw of its repository, leaving every other repository and the check time as they were', async () => {
-    // Since the check, Assigned PR #10412 was closed and the Review request on
+    // Since the check, Authored PR #10412 was closed and the Review request on
     // #10419 withdrawn, both in owner-1/repo-2.
     const later = checkResponse(withoutPRs(10412), withInboxPR(10419, withoutMyRequest))
-    await stunt(fakeGitHub([checkResponse(assignedFull, inboxFull)])).check()
+    await stunt(fakeGitHub([checkResponse(authoredFull, inboxFull)])).check()
 
     await stunt(fakeGitHub([inRepository(later, 'owner-1/repo-2')]), LATER).checkRepository('owner-1/repo-2')
 
@@ -691,9 +684,9 @@ describe('a Repository check', () => {
   })
 
   it("announces its repository's new Review requests, which the next check does not announce again", async () => {
-    const later = checkResponse(NO_ASSIGNED, inboxHolding(368, 10419, 365))
+    const later = checkResponse(NO_AUTHORED, inboxHolding(368, 10419, 365))
     const app = stunt(
-      fakeGitHub([checkResponse(NO_ASSIGNED, inboxHolding(368)), inRepository(later, 'owner-1/repo-2'), later, later])
+      fakeGitHub([checkResponse(NO_AUTHORED, inboxHolding(368)), inRepository(later, 'owner-1/repo-2'), later, later])
     )
     await app.check()
 
@@ -710,8 +703,8 @@ describe('a Repository check', () => {
   // The recorded check response, with user-3's approval of #10420 in
   // owner-1/repo-2 and comment on #28 in owner-2/repo-4 since.
   function reviewedInTwoRepositories () {
-    const reviewed = structuredClone(assignedFull)
-    for (const pr of reviewed.data.assigned.nodes) {
+    const reviewed = structuredClone(authoredFull)
+    for (const pr of reviewed.data.authored.nodes) {
       if (pr.number === 10420) addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z', 'approval'))
       if (pr.number === 28) addReviews(pr, review('user-3', 'COMMENTED', '2026-11-01T10:00:00Z', 'comment'))
     }
@@ -720,7 +713,7 @@ describe('a Repository check', () => {
 
   it("announces new reviews in its repository alone, leaving every other repository's for the next check", async () => {
     const later = reviewedInTwoRepositories()
-    const app = stunt(fakeGitHub([checkResponse(assignedFull), inRepository(later, 'owner-1/repo-2'), later]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull), inRepository(later, 'owner-1/repo-2'), later]))
     await app.check()
 
     const repositoryChecked = await app.checkRepository('owner-1/repo-2')
@@ -733,7 +726,7 @@ describe('a Repository check', () => {
   })
 
   it('announces no review when the state has no record of reviews, leaving every review for the next check to record', async () => {
-    await stunt(fakeGitHub([checkResponse(assignedFull)])).check()
+    await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
     await savedBeforeReviewsWereAnnounced()
     const later = reviewedInTwoRepositories()
     const app = stunt(fakeGitHub([inRepository(later, 'owner-1/repo-2'), later]))
@@ -746,9 +739,9 @@ describe('a Repository check', () => {
   })
 
   it('reads the Issue tracker of its repository alone', async () => {
-    await stunt(fakeGitHub([checkResponse(assignedFull)])).check()
+    await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
     // Since the check, owner-1/repo-1 and owner-1/repo-2 declared GitHub.
-    const github = fakeGitHub([inRepository(checkResponse(assignedFull), 'owner-1/repo-1')], {
+    const github = fakeGitHub([inRepository(checkResponse(authoredFull), 'owner-1/repo-1')], {
       'owner-1/repo-1': DECLARED,
       'owner-1/repo-2': DECLARED,
     })
@@ -759,15 +752,15 @@ describe('a Repository check', () => {
     expect(github.declarationCalls[0].variables).not.toHaveProperty('owner1')
     expect(github.declarationCalls[0].variables).toMatchObject({ owner0: 'owner-1', name0: 'repo-1' })
     expect(await stunt(fakeGitHub([])).pageModel()).toEqual({
-      ...ALL_ASSIGNED,
-      repositories: ALL_ASSIGNED.repositories.map((repository) =>
+      ...ALL_AUTHORED,
+      repositories: ALL_AUTHORED.repositories.map((repository) =>
         repository.name === 'owner-1/repo-1' ? { ...repository, issueTracker: 'GitHub' } : repository
       ),
     })
   })
 
   it('drops its repository from the sidebar when it has no open PR left', async () => {
-    await stunt(fakeGitHub([checkResponse(assignedFull)])).check()
+    await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
 
     await stunt(fakeGitHub([inRepository(checkResponse(withoutPRs(136)), 'owner-1/repo-1')])).checkRepository(
       'owner-1/repo-1'
@@ -779,7 +772,7 @@ describe('a Repository check', () => {
   it.each([['owner-1'], ['owner-1/repo-2 assignee:user-2'], ['owner-1/repo-2/pull'], ['']])(
     'refuses %j, which is not owner/repo, without asking GitHub',
     async (repository) => {
-      const github = fakeGitHub([checkResponse(assignedFull)])
+      const github = fakeGitHub([checkResponse(authoredFull)])
 
       await expect(stunt(github).checkRepository(repository)).rejects.toThrow(
         `not a repository name: ${JSON.stringify(repository)}`
@@ -789,32 +782,32 @@ describe('a Repository check', () => {
   )
 
   it('keeps what the last check saw when it fails', async () => {
-    await stunt(fakeGitHub([checkResponse(assignedFull)])).check()
+    await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
 
     await expect(stunt(fakeGitHub([])).checkRepository('owner-1/repo-2')).rejects.toThrow('no recorded response left')
 
-    expect(await stunt(fakeGitHub([])).pageModel()).toEqual(ALL_ASSIGNED)
+    expect(await stunt(fakeGitHub([])).pageModel()).toEqual(ALL_AUTHORED)
   })
 })
 
-describe('an Assigned PR row', () => {
+describe('an Authored PR row', () => {
   it('marks a draft', async () => {
-    expect((await rowOf(assignedFull, 381)).draft).toBe(true)
-    expect((await rowOf(assignedFull, 28)).draft).toBe(false)
+    expect((await rowOf(authoredFull, 381)).draft).toBe(true)
+    expect((await rowOf(authoredFull, 28)).draft).toBe(false)
   })
 
   it("holds every reviewer's latest review, most recent first, leaving out the PR's author", async () => {
-    expect((await rowOf(assignedFull, 9968)).reviews).toEqual([
+    expect((await rowOf(authoredFull, 9968)).reviews).toEqual([
       { reviewer: 'user-2', state: 'changes requested', submittedAgo: '1 month ago' },
       { reviewer: 'user-3', state: 'approved', submittedAgo: '1 month ago' },
     ])
-    expect((await rowOf(assignedFull, 25)).reviews).toEqual([
+    expect((await rowOf(authoredFull, 25)).reviews).toEqual([
       { reviewer: 'user-2', state: 'approved', submittedAgo: '21 hours ago' },
     ])
-    expect((await rowOf(assignedFull, 10412)).reviews).toEqual([
+    expect((await rowOf(authoredFull, 10412)).reviews).toEqual([
       { reviewer: 'user-2', state: 'commented', submittedAgo: '2 days ago' },
     ])
-    expect((await rowOf(assignedFull, 381)).reviews).toEqual([])
+    expect((await rowOf(authoredFull, 381)).reviews).toEqual([])
   })
 
   it("holds a reviewer's verdict over their later comments, and never a pending review", async () => {
@@ -849,21 +842,21 @@ describe('an Assigned PR row', () => {
   })
 
   it('holds everyone a review is still requested from', async () => {
-    expect((await rowOf(assignedFull, 10412)).pendingReviewers).toEqual(['user-2'])
-    expect((await rowOf(assignedFull, 9968)).pendingReviewers).toEqual([])
+    expect((await rowOf(authoredFull, 10412)).pendingReviewers).toEqual(['user-2'])
+    expect((await rowOf(authoredFull, 9968)).pendingReviewers).toEqual([])
   })
 
   it("shows each reviewer's standing verdict or comment, most recent first", async () => {
-    expect((await rowOf(assignedFull, 9968)).reviewers).toEqual([
+    expect((await rowOf(authoredFull, 9968)).reviewers).toEqual([
       { reviewer: 'user-2', state: 'changes requested' },
       { reviewer: 'user-3', state: 'approved' },
     ])
-    expect((await rowOf(assignedFull, 10420)).reviewers).toEqual([{ reviewer: 'user-2', state: 'commented' }])
-    expect((await rowOf(assignedFull, 381)).reviewers).toEqual([])
+    expect((await rowOf(authoredFull, 10420)).reviewers).toEqual([{ reviewer: 'user-2', state: 'commented' }])
+    expect((await rowOf(authoredFull, 381)).reviewers).toEqual([])
   })
 
   it('shows a reviewer requested again as pending, not their earlier review', async () => {
-    expect((await rowOf(assignedFull, 10412)).reviewers).toEqual([{ reviewer: 'user-2', state: 'pending' }])
+    expect((await rowOf(authoredFull, 10412)).reviewers).toEqual([{ reviewer: 'user-2', state: 'pending' }])
   })
 
   it('shows everyone still requested as pending after those who reviewed, teams by their slug', async () => {
@@ -902,64 +895,29 @@ describe('an Assigned PR row', () => {
 
     expect((await rowOf(response, 10412)).pendingReviewers).toEqual(['user-2', 'owner-1/team-1'])
   })
-})
 
-// I am user-1, and authored every recorded Assigned PR.
-describe('Pending review', () => {
-  // #10420 as authored by user-3, with `reviews`, and a Review request
-  // pending for each of `requested`.
-  function authoredByOthers (reviews: unknown[], ...requested: unknown[]) {
-    return withPR(10420, (pr) => {
-      pr.author = { login: 'user-3' }
-      pr.reviews.nodes = reviews as RecordedPR['reviews']['nodes']
-      pr.reviewRequests.nodes = requested.map((requestedReviewer) => ({ requestedReviewer })) as RecordedPR['reviewRequests']['nodes']
-    })
-  }
-
-  const ME = { __typename: 'User', login: 'user-1' }
-
-  it('holds an Assigned PR someone else authored that I never reviewed', async () => {
-    const response = authoredByOthers([review('user-2', 'APPROVED', '2026-11-01T09:00:00Z')])
-
-    expect((await rowOf(response, 10420)).pendingReview).toBe(true)
-  })
-
-  it('holds an Assigned PR someone else authored with a Review request pending for me, though I reviewed it before', async () => {
-    const response = authoredByOthers([review('user-1', 'APPROVED', '2026-11-01T09:00:00Z')], ME)
-
-    expect((await rowOf(response, 10420)).pendingReview).toBe(true)
-  })
-
-  it('holds an Assigned PR someone else authored while my only review is a pending draft', async () => {
-    const response = authoredByOthers([{ state: 'PENDING', submittedAt: null, author: { login: 'user-1' } }])
-
-    expect((await rowOf(response, 10420)).pendingReview).toBe(true)
-  })
-
-  it.each([
-    ['with no Review request pending for me', []],
-    ['with a Review request pending only for a team of mine', [{ __typename: 'Team', combinedSlug: 'owner-1/team-1' }]],
-  ])('leaves out an Assigned PR someone else authored that I reviewed, %s', async (_, requested) => {
-    const response = authoredByOthers([review('user-1', 'COMMENTED', '2026-11-01T09:00:00Z')], ...requested)
-
-    expect((await rowOf(response, 10420)).pendingReview).toBe(false)
-  })
-
-  it('never holds an Assigned PR I authored', async () => {
+  it('shows its reviewers, never a Pending review, whoever a review is requested from', async () => {
     const response = withPR(10420, (pr) => {
-      pr.reviewRequests.nodes = [{ requestedReviewer: ME }] as RecordedPR['reviewRequests']['nodes']
+      pr.reviewRequests.nodes = [
+        { requestedReviewer: { __typename: 'User', login: 'user-1' } },
+      ] as RecordedPR['reviewRequests']['nodes']
     })
 
-    expect((await rowOf(response, 10420)).pendingReview).toBe(false)
+    const row = await rowOf(response, 10420)
+    expect(row).not.toHaveProperty('pendingReview')
+    expect(row.reviewers).toEqual([
+      { reviewer: 'user-2', state: 'commented' },
+      { reviewer: 'user-1', state: 'pending' },
+    ])
   })
 })
 
-describe("an Assigned PR's Review status", () => {
+describe("an Authored PR's Review status", () => {
   it.each([
     [9968, 'changes requested'],
     [136, 'changes requested'],
   ])("is GitHub's review decision when GitHub reports one (#%i)", async (number, reviewStatus) => {
-    expect((await rowOf(assignedFull, number)).reviewStatus).toBe(reviewStatus)
+    expect((await rowOf(authoredFull, number)).reviewStatus).toBe(reviewStatus)
   })
 
   it("is approved when GitHub's review decision is approved, whatever the reviews say", async () => {
@@ -1018,11 +976,11 @@ describe("an Assigned PR's Review status", () => {
     ['only comments', 10412],
     ['no reviews', 381],
   ])("without GitHub's review decision, is review required with %s", async (_, number) => {
-    expect((await rowOf(assignedFull, number)).reviewStatus).toBe('review required')
+    expect((await rowOf(authoredFull, number)).reviewStatus).toBe('review required')
   })
 })
 
-describe("an Assigned PR's CI status", () => {
+describe("an Authored PR's CI status", () => {
   it.each([
     ['SUCCESS', 'passing'],
     ['PENDING', 'pending'],
@@ -1055,27 +1013,27 @@ describe("an Assigned PR's CI status", () => {
         Object.assign(pr, commits)
       })
     )
-    const path = ['assigned', 'nodes', 0, 'commits', 'nodes', 0, ...refused]
+    const path = ['authored', 'nodes', 0, 'commits', 'nodes', 0, ...refused]
     const errors = [{ type: 'FORBIDDEN', path, message: 'Resource not accessible by personal access token' }]
 
-    expect(await modelOf({ ...response, errors })).toEqual(ALL_ASSIGNED)
+    expect(await modelOf({ ...response, errors })).toEqual(ALL_AUTHORED)
   })
 
   it('fails the check on any other GitHub error reading it', async () => {
-    const path = ['assigned', 'nodes', 0, 'commits', 'nodes', 0, 'commit', 'statusCheckRollup']
+    const path = ['authored', 'nodes', 0, 'commits', 'nodes', 0, 'commit', 'statusCheckRollup']
     const errors = [{ type: 'INTERNAL', path, message: 'Something went wrong' }]
 
-    await expect(modelOf({ ...checkResponse(assignedFull), errors })).rejects.toThrow(
+    await expect(modelOf({ ...checkResponse(authoredFull), errors })).rejects.toThrow(
       'GitHub GraphQL query failed: Something went wrong'
     )
   })
 
   it('is none for a PR in a state saved before CI statuses existed, until the next check', async () => {
-    // An Assigned PR as a check saved it before CI statuses existed.
+    // An Authored PR as a check saved it before CI statuses existed.
     const saved = {
       repository: 'owner-2/repo-4',
       number: 28,
-      title: 'Assigned PR 8',
+      title: 'Authored PR 8',
       url: 'https://github.com/owner-2/repo-4/pull/28',
       author: 'user-1',
       draft: false,
@@ -1089,12 +1047,12 @@ describe("an Assigned PR's CI status", () => {
     await mkdir(path.join(dir, 'data'), { recursive: true })
     await writeFile(
       path.join(dir, 'data', 'state.json'),
-      JSON.stringify({ checkedAt: NOW.toISOString(), assignedPRs: [saved], reviewInbox: [] })
+      JSON.stringify({ checkedAt: NOW.toISOString(), authoredPRs: [saved], reviewInbox: [] })
     )
 
     const model = await stunt(fakeGitHub([])).pageModel()
 
-    expect(model.repositories[0].assignedPRs[0].prs[0].ciStatus).toBeNull()
+    expect(model.repositories[0].authoredPRs[0].prs[0].ciStatus).toBeNull()
   })
 })
 
@@ -1141,7 +1099,7 @@ describe('the Review inbox', () => {
     const draft = withInboxPR(10419, (pr) => {
       pr.isDraft = true
     })
-    const app = stunt(fakeGitHub([checkResponse(assignedFull, draft), checkResponse(assignedFull, inboxFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull, draft), checkResponse(authoredFull, inboxFull)]))
 
     await app.check()
     expect(inboxRows(await app.pageModel(), 'owner-1/repo-2').map((pr) => pr.number)).toEqual([
@@ -1210,9 +1168,9 @@ describe('the Review inbox', () => {
     })
     const app = stunt(
       fakeGitHub([
-        checkResponse(NO_ASSIGNED, inboxFull),
-        checkResponse(NO_ASSIGNED, reviewed),
-        checkResponse(NO_ASSIGNED, reRequested),
+        checkResponse(NO_AUTHORED, inboxFull),
+        checkResponse(NO_AUTHORED, reviewed),
+        checkResponse(NO_AUTHORED, reRequested),
       ])
     )
 
@@ -1260,14 +1218,14 @@ describe('the Review inbox', () => {
   })
 
   it('puts a repository with only Review inbox PRs in the sidebar', async () => {
-    const model = await modelOf(checkResponse(assignedFull, inboxFull))
+    const model = await modelOf(checkResponse(authoredFull, inboxFull))
 
     expect(model.repositories.find((repository) => repository.name === 'owner-1/repo-5')).toMatchObject({
-      assignedPRs: [],
+      authoredPRs: [],
     })
     expect(model.owners.find((row) => row.owner === 'owner-1')?.repositories).toContainEqual({
       name: 'owner-1/repo-5',
-      counts: { assignedPRs: 0, reviewInbox: 12 },
+      counts: { authoredPRs: 0, reviewInbox: 12 },
     })
   })
 
@@ -1277,16 +1235,16 @@ describe('the Review inbox', () => {
     page1.data.inbox.nodes = inboxFull.data.inbox.nodes.slice(0, 5)
     page1.data.inbox.pageInfo = { hasNextPage: true, endCursor: 'Y3Vyc29yOjU=' }
     const page2 = { data: { viewer: inboxFull.data.viewer, inbox: { ...inboxFull.data.inbox, nodes: inboxFull.data.inbox.nodes.slice(5) } } }
-    const github = fakeGitHub([checkResponse(assignedFull, page1), page2])
+    const github = fakeGitHub([checkResponse(authoredFull, page1), page2])
     const app = stunt(github)
 
     await app.check()
 
     expect(github.calls.map((call) => call.variables)).toMatchObject([
-      { assigned: true, assignedAfter: null, inbox: true, inboxAfter: null },
-      { assigned: false, inbox: true, inboxAfter: 'Y3Vyc29yOjU=' },
+      { authored: true, authoredAfter: null, inbox: true, inboxAfter: null },
+      { authored: false, inbox: true, inboxAfter: 'Y3Vyc29yOjU=' },
     ])
-    expect(await app.pageModel()).toEqual(await modelOf(checkResponse(assignedFull, inboxFull)))
+    expect(await app.pageModel()).toEqual(await modelOf(checkResponse(authoredFull, inboxFull)))
   })
 
   it('counts a request made while the PR was a draft from when the PR was marked ready', async () => {
@@ -1318,21 +1276,21 @@ describe('the Review inbox', () => {
 
 describe('the dashboard and the sidebar', () => {
   it("group the repositories by owner, owners by name, each owner's repositories by name, with their counts", async () => {
-    const model = await modelOf(checkResponse(assignedFull, inboxFull))
+    const model = await modelOf(checkResponse(authoredFull, inboxFull))
 
     expect(model.owners).toEqual([
       {
         owner: 'owner-1',
         repositories: [
-          { name: 'owner-1/repo-1', counts: { assignedPRs: 1, reviewInbox: 0 } },
-          { name: 'owner-1/repo-2', counts: { assignedPRs: 3, reviewInbox: 4 } },
-          { name: 'owner-1/repo-3', counts: { assignedPRs: 1, reviewInbox: 1 } },
-          { name: 'owner-1/repo-5', counts: { assignedPRs: 0, reviewInbox: 12 } },
+          { name: 'owner-1/repo-1', counts: { authoredPRs: 1, reviewInbox: 0 } },
+          { name: 'owner-1/repo-2', counts: { authoredPRs: 3, reviewInbox: 4 } },
+          { name: 'owner-1/repo-3', counts: { authoredPRs: 1, reviewInbox: 1 } },
+          { name: 'owner-1/repo-5', counts: { authoredPRs: 0, reviewInbox: 12 } },
         ],
       },
       {
         owner: 'owner-2',
-        repositories: [{ name: 'owner-2/repo-4', counts: { assignedPRs: 3, reviewInbox: 0 } }],
+        repositories: [{ name: 'owner-2/repo-4', counts: { authoredPRs: 3, reviewInbox: 0 } }],
       },
     ])
   })
@@ -1349,9 +1307,71 @@ async function savedBeforeReviewsWereAnnounced () {
   await writeFile(statePath, JSON.stringify(saved))
 }
 
+// The saved state, as stored.
+async function savedState (): Promise<Record<string, unknown>> {
+  return JSON.parse(await readFile(path.join(dir, 'data', 'state.json'), 'utf8'))
+}
+
+// Turns the saved state into one saved while Assigned PRs existed: its PRs
+// under `assignedPRs`, each with Pending review.
+async function savedWhileAssignedPRsExisted () {
+  const { authoredPRs, ...saved } = await savedState()
+  const assignedPRs = (authoredPRs as object[]).map((pr) => ({ ...pr, pendingReview: false }))
+  await writeFile(path.join(dir, 'data', 'state.json'), JSON.stringify({ ...saved, assignedPRs }))
+}
+
+describe('a state saved while Assigned PRs existed', () => {
+  it('loads its PRs as Authored PRs', async () => {
+    await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
+    await savedWhileAssignedPRsExisted()
+
+    expect(await stunt(fakeGitHub([])).pageModel()).toEqual(ALL_AUTHORED)
+  })
+
+  it('is saved with no Assigned PRs and no Pending review after a check', async () => {
+    await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
+    await savedWhileAssignedPRsExisted()
+
+    await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
+
+    const saved = await savedState()
+    expect(saved).not.toHaveProperty('assignedPRs')
+    expect(saved.authoredPRs).toHaveLength(8)
+    for (const pr of saved.authoredPRs as object[]) expect(pr).not.toHaveProperty('pendingReview')
+  })
+
+  it("is saved with no Assigned PRs and no Pending review after a Repository check, keeping every other repository's PRs", async () => {
+    await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
+    await savedWhileAssignedPRsExisted()
+
+    await stunt(fakeGitHub([inRepository(checkResponse(authoredFull), 'owner-1/repo-2')])).checkRepository(
+      'owner-1/repo-2'
+    )
+
+    const saved = await savedState()
+    expect(saved).not.toHaveProperty('assignedPRs')
+    expect(saved.authoredPRs).toHaveLength(8)
+    for (const pr of saved.authoredPRs as object[]) expect(pr).not.toHaveProperty('pendingReview')
+    expect(await stunt(fakeGitHub([])).pageModel()).toEqual(ALL_AUTHORED)
+  })
+
+  it('announces a review submitted since on one of its PRs once, and none of those on a PR shown for the first time', async () => {
+    await stunt(fakeGitHub([checkResponse(withoutPRs(136))])).check()
+    await savedWhileAssignedPRsExisted()
+    const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z')))
+    const app = stunt(fakeGitHub([checkResponse(reviewed), checkResponse(reviewed)]))
+
+    const first = await app.check()
+    const next = await app.check()
+
+    expect(first.map((notification) => notification.title)).toEqual(['owner-1/repo-2#10420: approved by user-3'])
+    expect(next).toEqual([])
+  })
+})
+
 describe('Notifications', () => {
   it('announces the whole Review inbox at the first check, one Notification per Review request, repositories by name', async () => {
-    const notifications = await stunt(fakeGitHub([checkResponse(assignedFull, inboxFull)])).check()
+    const notifications = await stunt(fakeGitHub([checkResponse(authoredFull, inboxFull)])).check()
 
     expect(notifications.map((notification) => notification.repository)).toEqual([
       ...Array(4).fill('owner-1/repo-2'),
@@ -1363,7 +1383,7 @@ describe('Notifications', () => {
   it('announces a Review request a failed check saw only once, at the next check that succeeds', async () => {
     const inbox = inboxHolding(368)
     const failing = { data: null, errors: [{ type: 'NOT_FOUND', path: ['viewer'], message: 'Not found' }] }
-    const app = stunt(fakeGitHub([failing, checkResponse(NO_ASSIGNED, inbox), checkResponse(NO_ASSIGNED, inbox)]))
+    const app = stunt(fakeGitHub([failing, checkResponse(NO_AUTHORED, inbox), checkResponse(NO_AUTHORED, inbox)]))
 
     await expect(app.check()).rejects.toThrow('GitHub GraphQL query failed: Not found')
 
@@ -1374,7 +1394,7 @@ describe('Notifications', () => {
   })
 
   it("announces each of a check's new Review requests apart, naming its PR and who requested it, by repository, oldest first", async () => {
-    const notifications = await stunt(fakeGitHub([checkResponse(assignedFull, inboxHolding(10419, 10404, 368))])).check()
+    const notifications = await stunt(fakeGitHub([checkResponse(authoredFull, inboxHolding(10419, 10404, 368))])).check()
 
     expect(notifications.map(shown)).toEqual([
       {
@@ -1396,7 +1416,7 @@ describe('Notifications', () => {
   })
 
   it('gives every Notification of a check an id of its own', async () => {
-    const notifications = await stunt(fakeGitHub([checkResponse(assignedFull, inboxFull)])).check()
+    const notifications = await stunt(fakeGitHub([checkResponse(authoredFull, inboxFull)])).check()
 
     expect(new Set(notifications.map((notification) => notification.id)).size).toBe(notifications.length)
   })
@@ -1405,11 +1425,11 @@ describe('Notifications', () => {
   // request seen while no tab was open is never announced.
   it('announces each Review request only at the check that first sees it, across checks and restarts', async () => {
     const inbox = inboxHolding(368)
-    const app = stunt(fakeGitHub([checkResponse(assignedFull, inbox), checkResponse(assignedFull, inbox)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull, inbox), checkResponse(authoredFull, inbox)]))
 
     const first = await app.check()
     const later = await app.check()
-    const restarted = await stunt(fakeGitHub([checkResponse(assignedFull, inbox)]), LATER).check()
+    const restarted = await stunt(fakeGitHub([checkResponse(authoredFull, inbox)]), LATER).check()
 
     expect(first.map((notification) => notification.title)).toEqual(['owner-1/repo-3#368: Review request by user-2'])
     expect(later).toEqual([])
@@ -1421,7 +1441,7 @@ describe('Notifications', () => {
     const [pr] = reRequested.data.inbox.nodes;
     (pr.reviews.nodes as unknown[]).push(review('user-1', 'COMMENTED', '2026-11-01T11:00:00Z'))
     pr.timelineItems.nodes.push(requested('user-2', 'user-1', '2026-11-01T11:30:00Z'))
-    const app = stunt(fakeGitHub([checkResponse(NO_ASSIGNED, inboxHolding(368)), checkResponse(NO_ASSIGNED, reRequested)]))
+    const app = stunt(fakeGitHub([checkResponse(NO_AUTHORED, inboxHolding(368)), checkResponse(NO_AUTHORED, reRequested)]))
 
     await app.check()
 
@@ -1438,19 +1458,19 @@ describe('Notifications', () => {
     ['APPROVED', 'approved'],
     ['CHANGES_REQUESTED', 'changes requested'],
     ['COMMENTED', 'commented'],
-  ])('announces a %s review someone else submitted on an Assigned PR, naming its PR, reviewer, and state', async (state, said) => {
+  ])('announces a %s review someone else submitted on an Authored PR, naming its PR, reviewer, and state', async (state, said) => {
     const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-3', state, '2026-11-01T10:00:00Z')))
-    const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull), checkResponse(reviewed)]))
     await app.check()
 
     expect((await app.check()).map(shown)).toEqual([
-      { repository: 'owner-1/repo-2', title: `owner-1/repo-2#10420: ${said} by user-3`, body: 'Assigned PR 3' },
+      { repository: 'owner-1/repo-2', title: `owner-1/repo-2#10420: ${said} by user-3`, body: 'Authored PR 3' },
     ])
   })
 
   it('announces each review only at the check that first sees it, across checks and restarts', async () => {
     const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z')))
-    const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed), checkResponse(reviewed)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull), checkResponse(reviewed), checkResponse(reviewed)]))
     await app.check()
 
     const first = await app.check()
@@ -1462,20 +1482,20 @@ describe('Notifications', () => {
     expect(restarted).toEqual([])
   })
 
-  it('records the reviews on a PR the first time it is an Assigned PR without announcing them, and announces those after', async () => {
+  it('records the reviews on a PR the first time it is an Authored PR without announcing them, and announces those after', async () => {
     const reviewed = withPR(136, (pr) => addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z')))
-    const app = stunt(fakeGitHub([checkResponse(withoutPRs(136)), checkResponse(assignedFull), checkResponse(reviewed)]))
+    const app = stunt(fakeGitHub([checkResponse(withoutPRs(136)), checkResponse(authoredFull), checkResponse(reviewed)]))
     await app.check()
 
-    const assigned = await app.check()
+    const authored = await app.check()
     const later = await app.check()
 
-    expect(assigned).toEqual([])
+    expect(authored).toEqual([])
     expect(later.map((notification) => notification.title)).toEqual(['owner-1/repo-1#136: approved by user-3'])
   })
 
   it('records every review without announcing it at the first check after a state with no record of reviews', async () => {
-    await stunt(fakeGitHub([checkResponse(assignedFull)])).check()
+    await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
     await savedBeforeReviewsWereAnnounced()
     const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-3', 'APPROVED', '2026-11-01T10:00:00Z')))
     const reviewedAgain = withPR(10420, (pr) =>
@@ -1503,7 +1523,7 @@ describe('Notifications', () => {
       )
     )
     const contents = { reply: THREAD_REPLY, start: THREAD_START }
-    const responses = [checkResponse(assignedFull), checkResponse(reviewed), checkResponse(reviewed)]
+    const responses = [checkResponse(authoredFull), checkResponse(reviewed), checkResponse(reviewed)]
     const app = stunt(fakeGitHub(responses, {}, {}, {}, contents))
     await app.check()
 
@@ -1522,7 +1542,7 @@ describe('Notifications', () => {
         review('user-1', 'COMMENTED', '2026-11-01T12:00:00Z', 'mine')
       )
     )
-    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed), checkResponse(reviewed)])
+    const github = fakeGitHub([checkResponse(authoredFull), checkResponse(reviewed), checkResponse(reviewed)])
     const app = stunt(github)
 
     await app.check()
@@ -1536,7 +1556,7 @@ describe('Notifications', () => {
     const reviewed = withPR(10420, (pr) =>
       addReviews(pr, review('user-3', 'COMMENTED', '2026-11-01T10:00:00Z', 'deleted'))
     )
-    const responses = [checkResponse(assignedFull), checkResponse(reviewed)]
+    const responses = [checkResponse(authoredFull), checkResponse(reviewed)]
     const app = stunt(fakeGitHub(responses, {}, {}, {}, { deleted: NOT_FOUND }))
     await app.check()
 
@@ -1545,7 +1565,7 @@ describe('Notifications', () => {
 
   it('announces a new comment review at the next check when asking what it holds fails', async () => {
     const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-3', 'COMMENTED', '2026-11-01T10:00:00Z')))
-    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed), checkResponse(reviewed)])
+    const github = fakeGitHub([checkResponse(authoredFull), checkResponse(reviewed), checkResponse(reviewed)])
     const app = stunt(github)
     await app.check()
     const answer = github.graphql
@@ -1566,7 +1586,7 @@ describe('Notifications', () => {
     const renamed = withPR(10420, (pr) => {
       for (const node of pr.reviews.nodes) if (node.author.login === 'user-2') node.author.login = 'user-2-renamed'
     })
-    const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(renamed)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull), checkResponse(renamed)]))
     await app.check()
 
     expect(await app.check()).toEqual([])
@@ -1579,7 +1599,7 @@ describe('Notifications', () => {
 
     it('announce the second when a later check finds it', async () => {
       const one = withPR(10420, (pr) => addReviews(pr, first))
-      const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(one), checkResponse(both)]))
+      const app = stunt(fakeGitHub([checkResponse(authoredFull), checkResponse(one), checkResponse(both)]))
       await app.check()
       await app.check()
 
@@ -1589,7 +1609,7 @@ describe('Notifications', () => {
     })
 
     it('have ids of their own when one check finds both', async () => {
-      const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(both)]))
+      const app = stunt(fakeGitHub([checkResponse(authoredFull), checkResponse(both)]))
       await app.check()
 
       const ids = (await app.check()).map((notification) => notification.id)
@@ -1601,7 +1621,7 @@ describe('Notifications', () => {
 
   it('never announces a review already dismissed when first seen', async () => {
     const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-3', 'DISMISSED', '2026-11-01T10:00:00Z')))
-    const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull), checkResponse(reviewed)]))
     await app.check()
 
     expect(await app.check()).toEqual([])
@@ -1609,7 +1629,7 @@ describe('Notifications', () => {
 
   it('never announces a review of mine', async () => {
     const reviewed = withPR(10420, (pr) => addReviews(pr, review('user-1', 'COMMENTED', '2026-11-01T10:00:00Z')))
-    const app = stunt(fakeGitHub([checkResponse(assignedFull), checkResponse(reviewed)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull), checkResponse(reviewed)]))
     await app.check()
 
     expect(await app.check()).toEqual([])
@@ -1620,7 +1640,7 @@ describe('Notifications', () => {
     const pr = inbox.data.inbox.nodes[0]
     pr.timelineItems.nodes = pr.timelineItems.nodes.filter((event) => event.requestedReviewer.login !== 'user-1')
 
-    const notifications = await stunt(fakeGitHub([checkResponse(assignedFull, inbox)])).check()
+    const notifications = await stunt(fakeGitHub([checkResponse(authoredFull, inbox)])).check()
 
     expect(notifications.map(shown)).toEqual([
       {
@@ -1638,31 +1658,31 @@ describe('the Issue tracker', () => {
   const LOCAL_MARKDOWN = '---\nstatus: instructional\n---\n\n# Issue tracker: Local Markdown\n\nIssues and specs for this repo live as markdown files in `.scratch/`.\n'
   const GITLAB = '# Issue tracker: GitLab\n\nIssues and merge requests for this repo live in GitLab, via the `glab` CLI.\n'
 
-  // ALL_ASSIGNED with each repository's Issue tracker from `trackers`.
-  function allAssignedWith (trackers: Record<string, string | null>) {
+  // ALL_AUTHORED with each repository's Issue tracker from `trackers`.
+  function allAuthoredWith (trackers: Record<string, string | null>) {
     return {
-      ...ALL_ASSIGNED,
-      repositories: ALL_ASSIGNED.repositories.map((repository) => ({
+      ...ALL_AUTHORED,
+      repositories: ALL_AUTHORED.repositories.map((repository) => ({
         ...repository,
         issueTracker: trackers[repository.name],
       })),
     }
   }
 
-  it("is read from the title of the declaration in each repository's clone under ~/repos, matched by its origin, every Assigned PR still Unfiled", async () => {
+  it("is read from the title of the declaration in each repository's clone under ~/repos, matched by its origin, every Authored PR still Unfiled", async () => {
     const root = path.join(home(), 'repos')
     await clone(path.join(root, 'owner-1', 'repo-1'), 'git@github.com:owner-1/repo-1.git', GITHUB)
     await clone(path.join(root, 'two'), 'https://github.com/owner-1/repo-2.git', LOCAL_MARKDOWN)
     await clone(path.join(root, 'work', 'team', 'three'), 'ssh://git@github.com/Owner-1/Repo-3', GITLAB)
     // A missing declaration in a clone is not looked for on GitHub.
     await clone(path.join(root, 'owner-2', 'repo-4'), 'git@github.com:owner-2/repo-4.git')
-    const github = fakeGitHub([checkResponse(assignedFull)], { 'owner-2/repo-4': DECLARED })
+    const github = fakeGitHub([checkResponse(authoredFull)], { 'owner-2/repo-4': DECLARED })
     const app = stunt(github)
 
     await app.check()
 
     expect(await app.pageModel()).toEqual(
-      allAssignedWith({
+      allAuthoredWith({
         'owner-1/repo-1': 'GitHub',
         'owner-1/repo-2': 'Local Markdown',
         'owner-1/repo-3': null,
@@ -1677,7 +1697,7 @@ describe('the Issue tracker', () => {
     await clone(path.join(home(), 'code', 'repo-1'), 'git@github.com:owner-1/repo-1.git', GITHUB)
     // Not under the configured root, so not found.
     await clone(path.join(home(), 'repos', 'repo-2'), 'git@github.com:owner-1/repo-2.git', LOCAL_MARKDOWN)
-    const app = stunt(fakeGitHub([checkResponse(assignedFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
 
     await app.check()
 
@@ -1700,7 +1720,7 @@ describe('the Issue tracker', () => {
     await clone(path.join(outside, 'one'), 'git@github.com:owner-1/repo-1.git', LOCAL_MARKDOWN)
     await clone(path.join(home(), 'repos', 'repo-1'), 'git@github.com:owner-1/repo-1.git', GITHUB)
     await clone(path.join(outside, 'four'), 'git@github.com:owner-2/repo-4.git', GITHUB)
-    const app = stunt(fakeGitHub([checkResponse(assignedFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
 
     await app.check()
 
@@ -1717,7 +1737,7 @@ describe('the Issue tracker', () => {
     const missing = path.join(dir, 'elsewhere', 'one')
     await writeConfig({ clones: { 'owner-1/repo-1': missing, 'owner-1/repo-2': path.join(dir, 'elsewhere', 'two') } })
     await clone(path.join(home(), 'repos', 'repo-1'), 'git@github.com:owner-1/repo-1.git', LOCAL_MARKDOWN)
-    const github = fakeGitHub([checkResponse(assignedFull)], { 'owner-1/repo-2': DECLARED })
+    const github = fakeGitHub([checkResponse(authoredFull)], { 'owner-1/repo-2': DECLARED })
     const app = stunt(github)
 
     await app.check()
@@ -1732,7 +1752,7 @@ describe('the Issue tracker', () => {
 
   it('is read from the GitHub default branch of each repository without a clone, in one query', async () => {
     await clone(path.join(home(), 'repos', 'repo-1'), 'git@github.com:owner-1/repo-1.git', GITHUB)
-    const github = fakeGitHub([checkResponse(assignedFull, inboxFull)], {
+    const github = fakeGitHub([checkResponse(authoredFull, inboxFull)], {
       'owner-1/repo-1': UNDECLARED,
       // owner-1/repo-2 has no declaration on GitHub either.
       'owner-1/repo-3': NOT_FOUND,
@@ -1761,10 +1781,10 @@ describe('the Issue tracker', () => {
   })
 
   it('fails a check on any other GitHub error reading a declaration', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull)])
+    const github = fakeGitHub([checkResponse(authoredFull)])
     github.graphql = async (query, variables) => {
       if (query.startsWith('query Declarations')) return { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] }
-      return fakeGitHub([checkResponse(assignedFull)]).graphql(query, variables)
+      return fakeGitHub([checkResponse(authoredFull)]).graphql(query, variables)
     }
 
     await expect(stunt(github).check()).rejects.toThrow('API rate limit exceeded')
@@ -1779,28 +1799,28 @@ describe('the Issue tracker', () => {
   ])('fails a check when the config holds %j, naming the config file', async (config, message) => {
     await writeConfig(config)
 
-    await expect(stunt(fakeGitHub([checkResponse(assignedFull)])).check()).rejects.toThrow(
+    await expect(stunt(fakeGitHub([checkResponse(authoredFull)])).check()).rejects.toThrow(
       `config file ${configPath()}: ${message}`
     )
   })
 })
 
 // The rows of `numbers` in `repository` after a check of
-// assigned-prs-full.json at NOW, in that order.
+// authored-prs-full.json at NOW, in that order.
 function rows (repository: string, ...numbers: number[]) {
-  const prs = ALL_ASSIGNED.repositories
+  const prs = ALL_AUTHORED.repositories
     .find((candidate) => candidate.name === repository)
-    ?.assignedPRs.flatMap((group) => group.prs)
+    ?.authoredPRs.flatMap((group) => group.prs)
   return numbers.map((number) => {
     const row = prs?.find((pr) => pr.number === number)
-    if (row === undefined) throw new Error(`no Assigned PR row for ${repository}#${number}`)
+    if (row === undefined) throw new Error(`no Authored PR row for ${repository}#${number}`)
     return row
   })
 }
 
-// The Assigned PR groups of `repository` in `model`.
+// The Authored PR groups of `repository` in `model`.
 function groupsOf (model: Awaited<ReturnType<typeof modelOf>>, repository: string) {
-  return model.repositories.find((candidate) => candidate.name === repository)?.assignedPRs
+  return model.repositories.find((candidate) => candidate.name === repository)?.authoredPRs
 }
 
 describe('Feature grouping in a Local Markdown repository', () => {
@@ -1820,11 +1840,11 @@ describe('Feature grouping in a Local Markdown repository', () => {
     return `# ${title}\n\nStatus: ready-for-agent\n\n**PR:** #${pr} (merged 2026-10-26, squash \`f921607e9\`)\n\n## What to build\n\nThe change.\n`
   }
 
-  it("groups an Assigned PR under the Feature, named after it, whose Ticket's PR line names it, with Unfiled first", async () => {
+  it("groups an Authored PR under the Feature, named after it, whose Ticket's PR line names it, with Unfiled first", async () => {
     const at = await localMarkdownClone('owner-2/repo-4')
     await scratch(at, 'cart-pending-changes/spec.md', '# Cart pending changes\n')
     await scratch(at, 'cart-pending-changes/issues/01-reconcile-payment-step-registries.md', ticket('01. Reconcile', 25))
-    const app = stunt(fakeGitHub([checkResponse(assignedFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
 
     await app.check()
 
@@ -1848,7 +1868,7 @@ describe('Feature grouping in a Local Markdown repository', () => {
       '# 01. Reconcile\n\nStacked on #27\n\nThe change, see **PR:** #28.\n\n## Comments\n\n2026-10-26: shipped in PR #27.\n\n**PR:** #25\n'
     )
     await scratch(at, 'cart-pending-changes/issues/notes.md', '**PR:** #27\n')
-    const app = stunt(fakeGitHub([checkResponse(assignedFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
 
     await app.check()
 
@@ -1865,7 +1885,7 @@ describe('Feature grouping in a Local Markdown repository', () => {
     await scratch(at, 'cart-pending-changes/issues/100-registry.md', ticket('100. Registry', 10412))
     // #10420 was updated last of all.
     await scratch(at, 'oci-braintree/issues/01-skip-stripe-steps.md', ticket('01. Skip Stripe steps', 10420))
-    const app = stunt(fakeGitHub([checkResponse(assignedFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
 
     await app.check()
 
@@ -1879,7 +1899,7 @@ describe('Feature grouping in a Local Markdown repository', () => {
     const at = await localMarkdownClone('owner-1/repo-2')
     await scratch(at, 'oci-braintree/issues/01-skip-stripe-steps.md', ticket('01. Skip Stripe steps', 10420))
     await scratch(at, 'cart-pending-changes/issues/02-registry.md', ticket('02. Registry', 10420))
-    const app = stunt(fakeGitHub([checkResponse(assignedFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
 
     await app.check()
 
@@ -1895,7 +1915,7 @@ describe('Feature grouping in a Local Markdown repository', () => {
     await scratch(at, 'cart-pending-changes/issues/01-reconcile.md', ticket('01. Reconcile', 9968))
     await scratch(at, 'cart-pending-changes/issues/02-registry.md', ticket('02. Registry', 10412))
     await scratch(at, 'cart-pending-changes/issues/03-follow-up.md', ticket('03. Follow up', 9968))
-    const app = stunt(fakeGitHub([checkResponse(assignedFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
 
     await app.check()
 
@@ -1906,11 +1926,11 @@ describe('Feature grouping in a Local Markdown repository', () => {
   })
 
   it('leaves the Review inbox not grouped by Feature, though a Ticket links its PR', async () => {
-    const inbox = inboxRows(await modelOf(checkResponse(assignedFull, inboxFull)), 'owner-1/repo-2')
+    const inbox = inboxRows(await modelOf(checkResponse(authoredFull, inboxFull)), 'owner-1/repo-2')
     const at = await localMarkdownClone('owner-1/repo-2')
     await scratch(at, 'cart-pending-changes/issues/01-reconcile.md', ticket('01. Reconcile', 10419))
     await scratch(at, 'cart-pending-changes/issues/02-registry.md', ticket('02. Registry', 10420))
-    const app = stunt(fakeGitHub([checkResponse(assignedFull, inboxFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull, inboxFull)]))
 
     await app.check()
 
@@ -1923,11 +1943,11 @@ describe('Feature grouping in a Local Markdown repository', () => {
     ])
   })
 
-  it("leaves every Assigned PR Unfiled in a GitHub repository's clone, though a Ticket links its PR", async () => {
+  it("leaves every Authored PR Unfiled in a GitHub repository's clone, though a Ticket links its PR", async () => {
     const at = path.join(home(), 'repos', 'owner-2', 'repo-4')
     await clone(at, 'git@github.com:owner-2/repo-4.git', DECLARED.object.text)
     await scratch(at, 'cart-pending-changes/issues/01-reconcile.md', ticket('01. Reconcile', 25))
-    const app = stunt(fakeGitHub([checkResponse(assignedFull)]))
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)]))
 
     await app.check()
 
@@ -1944,8 +1964,8 @@ describe('Feature grouping in a Local Markdown repository without a clone', () =
     'owner-2/repo-4': { object: { text: '# Issue tracker: Local Markdown\n\nIssues and specs live in `.scratch/`.\n' } },
   }
 
-  it('groups an Assigned PR under the Feature whose Ticket on the default branch links it, named after it, in Ticket order, Unfiled first', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull)], LOCAL_MARKDOWN_TRACKER, {}, {
+  it('groups an Authored PR under the Feature whose Ticket on the default branch links it, named after it, in Ticket order, Unfiled first', async () => {
+    const github = fakeGitHub([checkResponse(authoredFull)], LOCAL_MARKDOWN_TRACKER, {}, {
       'owner-2/repo-4': SCRATCHED,
     })
     const app = stunt(github)
@@ -1971,7 +1991,7 @@ describe('Feature grouping in a Local Markdown repository without a clone', () =
     if (ociTicket === undefined) throw new Error('no recorded oci-braintree Ticket')
     ociTicket.object.text += '\n**PR:** #28\n'
     const app = stunt(
-      fakeGitHub([checkResponse(assignedFull)], LOCAL_MARKDOWN_TRACKER, {}, { 'owner-2/repo-4': tree })
+      fakeGitHub([checkResponse(authoredFull)], LOCAL_MARKDOWN_TRACKER, {}, { 'owner-2/repo-4': tree })
     )
 
     await app.check()
@@ -1985,9 +2005,9 @@ describe('Feature grouping in a Local Markdown repository without a clone', () =
   it.each([
     ['has no .scratch on its default branch', UNSCRATCHED],
     ['is one GitHub does not find', NOT_FOUND],
-  ] as const)('leaves every Assigned PR Unfiled in a repository that %s', async (_, tree) => {
+  ] as const)('leaves every Authored PR Unfiled in a repository that %s', async (_, tree) => {
     const app = stunt(
-      fakeGitHub([checkResponse(assignedFull)], LOCAL_MARKDOWN_TRACKER, {}, { 'owner-2/repo-4': tree })
+      fakeGitHub([checkResponse(authoredFull)], LOCAL_MARKDOWN_TRACKER, {}, { 'owner-2/repo-4': tree })
     )
 
     await app.check()
@@ -2004,7 +2024,7 @@ describe('Feature grouping in a Local Markdown repository without a clone', () =
     await clone(at, 'git@github.com:owner-1/repo-2.git', LOCAL_MARKDOWN_TRACKER['owner-2/repo-4'].object.text)
     await scratch(at, 'oci-braintree/issues/01-skip-stripe-steps.md', '# 01. Skip Stripe steps\n\n**PR:** #10420\n')
     const github = fakeGitHub(
-      [checkResponse(assignedFull)],
+      [checkResponse(authoredFull)],
       { ...LOCAL_MARKDOWN_TRACKER, 'owner-1/repo-3': LOCAL_MARKDOWN_TRACKER['owner-2/repo-4'] },
       {},
       { 'owner-2/repo-4': SCRATCHED, 'owner-1/repo-2': SCRATCHED }
@@ -2036,7 +2056,7 @@ describe('Feature grouping in a Local Markdown repository without a clone', () =
       'git@github.com:owner-2/repo-4.git',
       LOCAL_MARKDOWN_TRACKER['owner-2/repo-4'].object.text
     )
-    const github = fakeGitHub([checkResponse(assignedFull)], { 'owner-1/repo-2': DECLARED })
+    const github = fakeGitHub([checkResponse(authoredFull)], { 'owner-1/repo-2': DECLARED })
 
     await stunt(github).check()
 
@@ -2044,8 +2064,8 @@ describe('Feature grouping in a Local Markdown repository without a clone', () =
   })
 
   it('asks GitHub for no .scratch tree of a repository with only Review inbox PRs', async () => {
-    // owner-1/repo-5 has Review inbox PRs and no Assigned PR.
-    const github = fakeGitHub([checkResponse(assignedFull, inboxFull)], {
+    // owner-1/repo-5 has Review inbox PRs and no Authored PR.
+    const github = fakeGitHub([checkResponse(authoredFull, inboxFull)], {
       'owner-1/repo-5': LOCAL_MARKDOWN_TRACKER['owner-2/repo-4'],
     })
 
@@ -2055,7 +2075,7 @@ describe('Feature grouping in a Local Markdown repository without a clone', () =
   })
 
   it('fails a check on any other GitHub error reading a .scratch tree', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull)], LOCAL_MARKDOWN_TRACKER)
+    const github = fakeGitHub([checkResponse(authoredFull)], LOCAL_MARKDOWN_TRACKER)
     const answer = github.graphql
     github.graphql = async (query, variables) => {
       if (query.startsWith('query Scratch')) return { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] }
@@ -2104,12 +2124,12 @@ describe('Feature grouping in a GitHub repository', () => {
   })
 
   it("orders a Feature's PRs by the order of its Tickets, a PR naming the Feature itself last", async () => {
-    const response = structuredClone(assignedFull)
+    const response = structuredClone(authoredFull)
     // #10420 was updated last, #9968 first, but #3 comes before #12 among
     // Feature 1's Tickets.
-    withBody('Closes #12')(response.data.assigned.nodes.find((pr) => pr.number === 10420) as object)
-    withBody('Part of #1')(response.data.assigned.nodes.find((pr) => pr.number === 10412) as object)
-    withBody('Closes #3')(response.data.assigned.nodes.find((pr) => pr.number === 9968) as object)
+    withBody('Closes #12')(response.data.authored.nodes.find((pr) => pr.number === 10420) as object)
+    withBody('Part of #1')(response.data.authored.nodes.find((pr) => pr.number === 10412) as object)
+    withBody('Closes #3')(response.data.authored.nodes.find((pr) => pr.number === 9968) as object)
     const app = stunt(
       fakeGitHub([checkResponse(response)], GITHUB_TRACKER, {
         'owner-1/repo-2#12': PARENTED,
@@ -2126,11 +2146,11 @@ describe('Feature grouping in a GitHub repository', () => {
   })
 
   it('orders Features by name, ignoring case, numbers in it by value, and Features of one name by their most recently updated PR', async () => {
-    const response = structuredClone(assignedFull)
+    const response = structuredClone(authoredFull)
     // #10420 was updated last, then #10412, then #9968.
-    withBody('Closes #20')(response.data.assigned.nodes.find((pr) => pr.number === 10420) as object)
-    withBody('Closes #12')(response.data.assigned.nodes.find((pr) => pr.number === 10412) as object)
-    withBody('Closes #30')(response.data.assigned.nodes.find((pr) => pr.number === 9968) as object)
+    withBody('Closes #20')(response.data.authored.nodes.find((pr) => pr.number === 10420) as object)
+    withBody('Closes #12')(response.data.authored.nodes.find((pr) => pr.number === 10412) as object)
+    withBody('Closes #30')(response.data.authored.nodes.find((pr) => pr.number === 9968) as object)
     // Ticket `ticket` under the Feature at issue `parent`, named `title`. Each
     // Feature keeps Feature 1's recorded Tickets, which order nothing here.
     const ticketUnder = (ticket: number, parent: number, title: string) => ({
@@ -2157,7 +2177,7 @@ describe('Feature grouping in a GitHub repository', () => {
   })
 
   it('groups the Review inbox by Feature the same way, Unfiled first, oldest request first', async () => {
-    const inbox = inboxRows(await modelOf(checkResponse(assignedFull, inboxFull)), 'owner-1/repo-2')
+    const inbox = inboxRows(await modelOf(checkResponse(authoredFull, inboxFull)), 'owner-1/repo-2')
     const row = (number: number) => inbox.find((pr) => pr.number === number)
     const response = structuredClone(inboxFull)
     // #10404 was updated last, then #10306, then #10255, then #10419.
@@ -2165,7 +2185,7 @@ describe('Feature grouping in a GitHub repository', () => {
     withBody('Closes #12')(response.data.inbox.nodes.find((pr) => pr.number === 10306) as object)
     withBody('Closes #3')(response.data.inbox.nodes.find((pr) => pr.number === 10419) as object)
     const app = stunt(
-      fakeGitHub([checkResponse(assignedFull, response)], GITHUB_TRACKER, {
+      fakeGitHub([checkResponse(authoredFull, response)], GITHUB_TRACKER, {
         'owner-1/repo-2#12': PARENTED,
         'owner-1/repo-2#3': { ...PARENTED, url: 'https://github.com/owner-1/repo-2/issues/3', title: 'Ticket 2' },
         'owner-1/repo-2#20': { ...PARENTLESS, url: 'https://github.com/owner-1/repo-2/issues/20', title: 'Feature 2' },
@@ -2183,14 +2203,14 @@ describe('Feature grouping in a GitHub repository', () => {
   })
 
   it('asks GitHub for every Ticket the PRs of GitHub repositories name in one query, each once', async () => {
-    const assigned = structuredClone(assignedFull)
+    const authored = structuredClone(authoredFull)
     const inbox = structuredClone(inboxFull)
-    withBody('Closes #12')(assigned.data.assigned.nodes.find((pr) => pr.number === 10420) as object)
-    withBody('Part of #1')(assigned.data.assigned.nodes.find((pr) => pr.number === 10412) as object)
+    withBody('Closes #12')(authored.data.authored.nodes.find((pr) => pr.number === 10420) as object)
+    withBody('Part of #1')(authored.data.authored.nodes.find((pr) => pr.number === 10412) as object)
     withBody('Closes #12')(inbox.data.inbox.nodes.find((pr) => pr.number === 10419) as object)
     // owner-2/repo-4 declares no Issue tracker.
-    withBody('Closes #12')(assigned.data.assigned.nodes.find((pr) => pr.number === 25) as object)
-    const github = fakeGitHub([checkResponse(assigned, inbox)], GITHUB_TRACKER, {
+    withBody('Closes #12')(authored.data.authored.nodes.find((pr) => pr.number === 25) as object)
+    const github = fakeGitHub([checkResponse(authored, inbox)], GITHUB_TRACKER, {
       'owner-1/repo-2#12': PARENTED,
       'owner-1/repo-2#1': PARENTLESS,
     })
@@ -2206,7 +2226,7 @@ describe('Feature grouping in a GitHub repository', () => {
   })
 
   it('asks GitHub for no Ticket when no PR names one', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull, inboxFull)], GITHUB_TRACKER)
+    const github = fakeGitHub([checkResponse(authoredFull, inboxFull)], GITHUB_TRACKER)
 
     await stunt(github).check()
 
@@ -2214,12 +2234,12 @@ describe('Feature grouping in a GitHub repository', () => {
   })
 
   it('links a PR by its first Closes or Part of line, in any case, and by no other mention of an issue', async () => {
-    const response = structuredClone(assignedFull)
+    const response = structuredClone(authoredFull)
     withBody('Fixes #12\n\nThis closes #12, see Closes #12.\n\n- Closes #12\n\nCloses owner-1/repo-2#12\n')(
-      response.data.assigned.nodes.find((pr) => pr.number === 10420) as object
+      response.data.authored.nodes.find((pr) => pr.number === 10420) as object
     )
-    withBody('## What\n\nPart of #1\nCloses #12\n')(response.data.assigned.nodes.find((pr) => pr.number === 10412) as object)
-    withBody('closes #12\n')(response.data.assigned.nodes.find((pr) => pr.number === 9968) as object)
+    withBody('## What\n\nPart of #1\nCloses #12\n')(response.data.authored.nodes.find((pr) => pr.number === 10412) as object)
+    withBody('closes #12\n')(response.data.authored.nodes.find((pr) => pr.number === 9968) as object)
     const github = fakeGitHub([checkResponse(response)], GITHUB_TRACKER, {
       'owner-1/repo-2#1': PARENTLESS,
       'owner-1/repo-2#12': PARENTED,
@@ -2285,7 +2305,7 @@ describe('checking on a schedule', () => {
   }
 
   it('checks at once, then every 60 seconds by default', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(assignedFull)])
+    const github = fakeGitHub([checkResponse(authoredFull), checkResponse(authoredFull)])
 
     const { stop } = await stunt(github).start()
     await checked(github, 1)
@@ -2300,7 +2320,7 @@ describe('checking on a schedule', () => {
 
   it('checks at the interval set in the config', async () => {
     await writeConfig({ checkIntervalSeconds: 120 })
-    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(assignedFull)])
+    const github = fakeGitHub([checkResponse(authoredFull), checkResponse(authoredFull)])
 
     const { stop } = await stunt(github).start()
     await checked(github, 1)
@@ -2314,7 +2334,7 @@ describe('checking on a schedule', () => {
 
   it("tells the listener each check's Notifications, once the check is stored", async () => {
     const inbox = inboxHolding(368)
-    const github = fakeGitHub([checkResponse(NO_ASSIGNED, inbox), checkResponse(NO_ASSIGNED, inbox)])
+    const github = fakeGitHub([checkResponse(NO_AUTHORED, inbox), checkResponse(NO_AUTHORED, inbox)])
     const app = stunt(github)
     const heard: { titles: string[]; repositories: number }[] = []
 
@@ -2352,7 +2372,7 @@ describe('checking on a schedule', () => {
   })
 
   it('checks now when asked to, without waiting for the interval', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(assignedFull)])
+    const github = fakeGitHub([checkResponse(authoredFull), checkResponse(authoredFull)])
 
     const { stop, checkNow } = await stunt(github).start()
     await checked(github, 1)
@@ -2363,7 +2383,7 @@ describe('checking on a schedule', () => {
   })
 
   it('checks next one interval after checking now', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(assignedFull), checkResponse(assignedFull)])
+    const github = fakeGitHub([checkResponse(authoredFull), checkResponse(authoredFull), checkResponse(authoredFull)])
 
     const { stop, checkNow } = await stunt(github).start()
     await checked(github, 1)
@@ -2379,7 +2399,7 @@ describe('checking on a schedule', () => {
   })
 
   it('joins the check running when asked to check now', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(assignedFull)])
+    const github = fakeGitHub([checkResponse(authoredFull), checkResponse(authoredFull)])
     const heard: number[] = []
 
     const { stop, checkNow } = await stunt(github).start(() => heard.push(github.calls.length))
@@ -2393,7 +2413,7 @@ describe('checking on a schedule', () => {
 
   it('fails to check now when the check fails, and keeps checking', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    const github = fakeGitHub([checkResponse(assignedFull)])
+    const github = fakeGitHub([checkResponse(authoredFull)])
 
     const { stop, checkNow } = await stunt(github).start()
     await checked(github, 1)
@@ -2404,7 +2424,7 @@ describe('checking on a schedule', () => {
   })
 
   it('refuses to check now once stopped', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(assignedFull)])
+    const github = fakeGitHub([checkResponse(authoredFull), checkResponse(authoredFull)])
 
     const { stop, checkNow } = await stunt(github).start()
     await checked(github, 1)
@@ -2414,15 +2434,15 @@ describe('checking on a schedule', () => {
     expect(github.calls).toHaveLength(1)
   })
 
-  // The search a check query of `call` makes for Assigned PRs, telling a
+  // The search a check query of `call` makes for Authored PRs, telling a
   // Repository check's query from a check's.
   function searchOf (call: GraphQLCall) {
-    return call.variables.assignedSearch
+    return call.variables.authoredSearch
   }
 
   it('checks a repository when asked to, telling the listener, and checks next on time', async () => {
-    const later = checkResponse(NO_ASSIGNED, inboxHolding(368, 10419))
-    const github = fakeGitHub([checkResponse(NO_ASSIGNED, inboxHolding(368)), inRepository(later, 'owner-1/repo-2'), later])
+    const later = checkResponse(NO_AUTHORED, inboxHolding(368, 10419))
+    const github = fakeGitHub([checkResponse(NO_AUTHORED, inboxHolding(368)), inRepository(later, 'owner-1/repo-2'), later])
     const heard: string[][] = []
 
     const { stop, checkRepository } = await stunt(github).start((notifications) =>
@@ -2439,8 +2459,8 @@ describe('checking on a schedule', () => {
     expect(vi.getTimerCount()).toBe(1)
     await vi.advanceTimersByTimeAsync(29_999)
     expect(github.calls.map(searchOf)).toEqual([
-      'is:pr is:open assignee:@me',
-      'is:pr is:open assignee:@me repo:owner-1/repo-2',
+      'is:pr is:open author:@me',
+      'is:pr is:open author:@me repo:owner-1/repo-2',
     ])
     await vi.advanceTimersByTimeAsync(1)
     await checked(github, 3)
@@ -2449,7 +2469,7 @@ describe('checking on a schedule', () => {
   })
 
   it('tells the listener the repository a Repository check covered, and none for a check', async () => {
-    const response = checkResponse(assignedFull)
+    const response = checkResponse(authoredFull)
     const github = fakeGitHub([response, inRepository(response, 'owner-1/repo-2'), response])
     const heard: (string | undefined)[] = []
 
@@ -2463,7 +2483,7 @@ describe('checking on a schedule', () => {
   })
 
   it('joins the check running when asked to check a repository', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(assignedFull)])
+    const github = fakeGitHub([checkResponse(authoredFull), checkResponse(authoredFull)])
     const heard: number[] = []
 
     const { stop, checkRepository } = await stunt(github).start(() => heard.push(github.calls.length))
@@ -2475,8 +2495,8 @@ describe('checking on a schedule', () => {
   })
 
   it('joins the check of a repository running when asked to check it again', async () => {
-    const response = inRepository(checkResponse(assignedFull), 'owner-1/repo-2')
-    const github = fakeGitHub([checkResponse(assignedFull), response, response])
+    const response = inRepository(checkResponse(authoredFull), 'owner-1/repo-2')
+    const github = fakeGitHub([checkResponse(authoredFull), response, response])
     const heard: number[] = []
 
     const { stop, checkRepository } = await stunt(github).start(() => heard.push(github.calls.length))
@@ -2516,15 +2536,15 @@ describe('checking on a schedule', () => {
   // Repository check query asks about.
   function answering (response: { data: Record<string, unknown> }) {
     return (variables: Record<string, unknown>) =>
-      inRepository(response, String(variables.assignedSearch).split('repo:')[1])
+      inRepository(response, String(variables.authoredSearch).split('repo:')[1])
   }
 
-  const ALL = 'is:pr is:open assignee:@me'
-  const REPO_1 = 'is:pr is:open assignee:@me repo:owner-1/repo-1'
-  const REPO_2 = 'is:pr is:open assignee:@me repo:owner-1/repo-2'
+  const ALL = 'is:pr is:open author:@me'
+  const REPO_1 = 'is:pr is:open author:@me repo:owner-1/repo-1'
+  const REPO_2 = 'is:pr is:open author:@me repo:owner-1/repo-2'
 
   it('checks two repositories at once', async () => {
-    const response = checkResponse(assignedFull)
+    const response = checkResponse(authoredFull)
     const github = fakeGitHub([response, answering(response), answering(response)])
     const { client, hold } = holdable(github)
 
@@ -2541,7 +2561,7 @@ describe('checking on a schedule', () => {
   })
 
   it('checks once the checks of repositories running are done', async () => {
-    const response = checkResponse(assignedFull)
+    const response = checkResponse(authoredFull)
     const github = fakeGitHub([response, answering(response), response])
     const { client, hold } = holdable(github)
 
@@ -2561,7 +2581,7 @@ describe('checking on a schedule', () => {
   })
 
   it('joins the check waiting for the checks of repositories when asked to check another repository', async () => {
-    const response = checkResponse(assignedFull)
+    const response = checkResponse(authoredFull)
     const github = fakeGitHub([response, answering(response), response, answering(response)])
     const { client, hold } = holdable(github)
 
@@ -2581,7 +2601,7 @@ describe('checking on a schedule', () => {
 
   it('fails to check a repository when its check fails, logging it, and keeps checking on time', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const github = fakeGitHub([checkResponse(assignedFull)])
+    const github = fakeGitHub([checkResponse(authoredFull)])
 
     const { stop, checkRepository } = await stunt(github).start()
     await checked(github, 1)
@@ -2593,7 +2613,7 @@ describe('checking on a schedule', () => {
   })
 
   it('refuses to check a repository once stopped', async () => {
-    const github = fakeGitHub([checkResponse(assignedFull), checkResponse(assignedFull)])
+    const github = fakeGitHub([checkResponse(authoredFull), checkResponse(authoredFull)])
 
     const { stop, checkRepository } = await stunt(github).start()
     await checked(github, 1)

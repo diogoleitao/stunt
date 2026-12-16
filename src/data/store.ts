@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { ifExists, writeFileAtomically } from '../fs.ts'
-import type { CheckedPRs } from '../github/prs.ts'
+import type { AuthoredPR, CheckedPRs } from '../github/prs.ts'
 import type { FeatureLink } from '../stunt/features.ts'
 import type { IssueTracker } from '../stunt/issue-trackers.ts'
 
@@ -12,7 +12,7 @@ export type State = CheckedPRs & {
   // The ids of the Review requests already announced, of those still in the
   // Review inbox, so none is announced twice.
   announced: string[];
-  // The ids of the reviews on Assigned PRs already announced, or recorded as
+  // The ids of the reviews on Authored PRs already announced, or recorded as
   // announced without a Notification, so none is announced twice. A state
   // saved before reviews were announced has none, and its reviews are then
   // recorded without a Notification.
@@ -20,12 +20,15 @@ export type State = CheckedPRs & {
   // The Issue tracker of each repository the last check saw that declares
   // one stunt groups by.
   issueTrackers: Record<string, IssueTracker>;
-  // The links of each Local Markdown repository's Assigned PRs, and of each
-  // GitHub repository's Assigned PRs and Review inbox PRs, to Features.
+  // The links of each Local Markdown repository's Authored PRs, and of each
+  // GitHub repository's Authored PRs and Review inbox PRs, to Features.
   featureLinks: Record<string, FeatureLink[]>;
 }
 
-const EMPTY: State = { assignedPRs: [], reviewInbox: [], announced: [], issueTrackers: {}, featureLinks: {} }
+// An Authored PR as a state saved while Pending review existed holds it.
+type SavedPR = AuthoredPR & { pendingReview?: unknown }
+
+const EMPTY: State = { authoredPRs: [], reviewInbox: [], announced: [], issueTrackers: {}, featureLinks: {} }
 
 export function defaultDataDir (home: string): string {
   return path.join(home, '.local', 'share', 'stunt')
@@ -43,16 +46,28 @@ export function openStore (dataDir: string) {
     const text = await ifExists(readFile(statePath, 'utf8'))
     if (text === undefined) return EMPTY
     // A state saved before the Review inbox, announced Review requests, Issue
-    // trackers, or Feature links existed has none, and its Assigned PRs have
+    // trackers, or Feature links existed has none, and its Authored PRs have
     // no CI status if saved before CI statuses existed. One saved before
     // announced reviews existed has no record of them, left unset. One saved
-    // while Tasks existed holds Tasks and a Baseline, which are left out.
-    const { tasks: _tasks, baseline: _baseline, ...stored } = JSON.parse(text) as Partial<State> & {
+    // while Tasks existed holds Tasks and a Baseline, which are left out. One
+    // saved while Assigned PRs existed holds its PRs as Assigned PRs, each
+    // with Pending review, which is left out.
+    const {
+      tasks: _tasks,
+      baseline: _baseline,
+      assignedPRs,
+      ...stored
+    } = JSON.parse(text) as Partial<State> & {
       tasks?: unknown;
       baseline?: unknown;
+      assignedPRs?: SavedPR[];
     }
     const state = { ...EMPTY, ...stored }
-    return { ...state, assignedPRs: state.assignedPRs.map((pr) => ({ ...pr, ciStatus: pr.ciStatus ?? null })) }
+    const prs: SavedPR[] = stored.authoredPRs ?? assignedPRs ?? []
+    return {
+      ...state,
+      authoredPRs: prs.map(({ pendingReview: _pendingReview, ...pr }) => ({ ...pr, ciStatus: pr.ciStatus ?? null })),
+    }
   }
 
   return {

@@ -1,8 +1,8 @@
-import type { AssignedPR, Review, ReviewInboxPR } from '../github/prs.ts'
+import type { AuthoredPR, Review, ReviewInboxPR } from '../github/prs.ts'
 import { requestTime } from './request-time.ts'
 
 // The desktop announcement of one new Review request, or of one review
-// someone else submitted on an Assigned PR.
+// someone else submitted on an Authored PR.
 export type Notification = {
   // What it announces, told apart from everything else ever announced.
   id: string;
@@ -17,12 +17,12 @@ export type Notification = {
   body: string;
 }
 
-// A review submitted on an Assigned PR.
-export type SubmittedReview = { pr: AssignedPR; review: Review }
+// A review submitted on an Authored PR.
+export type SubmittedReview = { pr: AuthoredPR; review: Review }
 
 // A review to announce: one already dismissed when first seen never is.
 type AnnouncedState = Exclude<Review['state'], 'DISMISSED'>
-export type ReviewToAnnounce = { pr: AssignedPR; review: Review & { state: AnnouncedState } }
+export type ReviewToAnnounce = { pr: AuthoredPR; review: Review & { state: AnnouncedState } }
 
 // A Review request's identity: its PR and when it was made, so a re-request
 // is a new Review request.

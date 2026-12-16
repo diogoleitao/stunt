@@ -100,7 +100,7 @@ async function readIssueLinks (
   repositories: string[]
 ): Promise<Record<string, FeatureLink[]>> {
   // Each PR naming a Ticket, with the Ticket by its repository and number.
-  const named = [...prs.assignedPRs, ...prs.reviewInbox].flatMap(({ repository, number, ticket }) =>
+  const named = [...prs.authoredPRs, ...prs.reviewInbox].flatMap(({ repository, number, ticket }) =>
     ticket === null || !repositories.includes(repository) ? [] : [{ number, ticket: { repository, number: ticket } }]
   )
   const tickets = new Map<string, PRRef>(named.map(({ ticket }) => [ticketKey(ticket), ticket]))
@@ -128,11 +128,11 @@ function trackedBy (issueTrackers: Record<string, IssueTracker>, tracker: IssueT
 }
 
 // The links of the PRs in `prs` to Features, by repository. In each Local
-// Markdown repository with an Assigned PR, only Assigned PRs are linked,
+// Markdown repository with an Authored PR, only Authored PRs are linked,
 // read from the working tree of its clone among `clones`, so Tickets kept
 // out of git still link, and from its GitHub default branch only when it has
 // no clone, asking GitHub for every such repository in one query. In each
-// GitHub repository, Assigned PRs and Review inbox PRs are linked.
+// GitHub repository, Authored PRs and Review inbox PRs are linked.
 export async function readFeatureLinks (
   github: GitHubClient,
   prs: CheckedPRs,
@@ -140,7 +140,7 @@ export async function readFeatureLinks (
   clones: Map<string, string>
 ): Promise<Record<string, FeatureLink[]>> {
   const localMarkdown = trackedBy(issueTrackers, 'Local Markdown').filter((repository) =>
-    prs.assignedPRs.some((pr) => pr.repository === repository)
+    prs.authoredPRs.some((pr) => pr.repository === repository)
   )
   const withoutClone = localMarkdown.filter((repository) => !clones.has(cloneKey(repository)))
   const fetched = await fetchScratchTrees(github, withoutClone)
@@ -149,8 +149,8 @@ export async function readFeatureLinks (
     const clone = clones.get(cloneKey(repository))
     const tree = clone === undefined ? fetched.get(repository) : await readScratchTree(clone)
     if (tree === undefined) continue
-    const assigned = new Set(prs.assignedPRs.filter((pr) => pr.repository === repository).map((pr) => pr.number))
-    links[repository] = ticketLinks(tree).filter((link) => assigned.has(link.number))
+    const authored = new Set(prs.authoredPRs.filter((pr) => pr.repository === repository).map((pr) => pr.number))
+    links[repository] = ticketLinks(tree).filter((link) => authored.has(link.number))
   }
   return { ...links, ...(await readIssueLinks(github, prs, trackedBy(issueTrackers, 'GitHub'))) }
 }

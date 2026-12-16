@@ -1,6 +1,6 @@
 import type {
-  AssignedPRGroup,
-  AssignedPRRow,
+  AuthoredPRGroup,
+  AuthoredPRRow,
   FeatureGroup,
   ReviewInboxGroup,
   ReviewInboxRow,
@@ -18,7 +18,7 @@ export function nextSort<Column extends string> (sort: Sort<Column>, column: Col
   return sort.direction === 'descending' ? { column, direction: 'ascending' } : null
 }
 
-export type AssignedPRColumn = 'pr' | 'updated'
+export type AuthoredPRColumn = 'pr' | 'updated'
 
 export type ReviewInboxColumn = 'pr' | 'requested'
 
@@ -37,11 +37,11 @@ function sortedGroups<Row, Column extends string> (
   return groups.map((group) => ({ ...group, prs: group.prs.toSorted((a, b) => sign * (key(a) - key(b))) }))
 }
 
-// A repository's Assigned PRs ordered by `sort` within their groups.
-export function sortedAssignedPRs (groups: AssignedPRGroup[], sort: Sort<AssignedPRColumn>): AssignedPRGroup[] {
+// A repository's Authored PRs ordered by `sort` within their groups.
+export function sortedAuthoredPRs (groups: AuthoredPRGroup[], sort: Sort<AuthoredPRColumn>): AuthoredPRGroup[] {
   return sortedGroups(groups, sort, {
-    pr: (row: AssignedPRRow) => row.number,
-    updated: (row: AssignedPRRow) => Date.parse(row.updatedAt),
+    pr: (row: AuthoredPRRow) => row.number,
+    updated: (row: AuthoredPRRow) => Date.parse(row.updatedAt),
   })
 }
 

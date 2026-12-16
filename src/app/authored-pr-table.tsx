@@ -6,8 +6,8 @@ import { Button } from '@/components/ui/button'
 import { TableCell, TableHead, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
 import type {
-  AssignedPRGroup,
-  AssignedPRRow,
+  AuthoredPRGroup,
+  AuthoredPRRow,
   CIStatus,
   ReviewerRow,
   ReviewRow,
@@ -16,7 +16,7 @@ import type {
 import { Badge } from './badge.tsx'
 import { FeatureGroups } from './feature-groups.tsx'
 import { SortableHead } from './sortable-head.tsx'
-import { type AssignedPRColumn, nextSort, type Sort, sortedAssignedPRs } from './sorted-groups.ts'
+import { type AuthoredPRColumn, nextSort, type Sort, sortedAuthoredPRs } from './sorted-groups.ts'
 
 const STATE_STYLES: Record<ReviewStatus | ReviewRow['state'] | ReviewerRow['state'], string> = {
   'review required': 'border-border text-muted-foreground',
@@ -27,16 +27,14 @@ const STATE_STYLES: Record<ReviewStatus | ReviewRow['state'] | ReviewerRow['stat
   pending: 'border-dashed border-border text-muted-foreground',
 }
 
-const PENDING_REVIEW_STYLE = 'border-amber-600/30 bg-amber-600/10 text-amber-700 dark:text-amber-400'
-
-// A repository's Assigned PRs, under their Feature headings, sorted within
-// them by PR or Updated when that heading is clicked. A row shows Pending
-// review, or else where each reviewer stands. Opening a row shows each
-// reviewer's latest review and who a review is still requested from.
-export function AssignedPRTable ({ groups }: { groups: AssignedPRGroup[] }) {
+// A repository's Authored PRs, under their Feature headings, sorted within
+// them by PR or Updated when that heading is clicked. A row shows where each
+// reviewer stands. Opening a row shows each reviewer's latest review and who a
+// review is still requested from.
+export function AuthoredPRTable ({ groups }: { groups: AuthoredPRGroup[] }) {
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set())
-  const [sort, setSort] = useState<Sort<AssignedPRColumn>>(null)
-  const sortBy = (column: AssignedPRColumn) => setSort((current) => nextSort(current, column))
+  const [sort, setSort] = useState<Sort<AuthoredPRColumn>>(null)
+  const sortBy = (column: AuthoredPRColumn) => setSort((current) => nextSort(current, column))
 
   const toggle = (number: number) => {
     setOpen((current) => {
@@ -48,7 +46,7 @@ export function AssignedPRTable ({ groups }: { groups: AssignedPRGroup[] }) {
 
   return (
     <FeatureGroups
-      groups={sortedAssignedPRs(groups, sort)}
+      groups={sortedAuthoredPRs(groups, sort)}
       columns={7}
       header={(repeat) => (
         <TableRow>
@@ -137,7 +135,7 @@ const CI_DOT_STYLES: Record<CIStatus, string> = {
 
 // The PR's CI status as a dot opening its CI runs on GitHub, without opening
 // or closing the row. Nothing when it has no CI status.
-function CIDot ({ pr }: { pr: AssignedPRRow }) {
+function CIDot ({ pr }: { pr: AuthoredPRRow }) {
   if (pr.ciStatus === null) return null
   const label = `CI ${pr.ciStatus}`
   return (
@@ -153,8 +151,7 @@ function CIDot ({ pr }: { pr: AssignedPRRow }) {
   )
 }
 
-function Reviewers ({ pr }: { pr: AssignedPRRow }) {
-  if (pr.pendingReview) return <Badge className={PENDING_REVIEW_STYLE}>pending review</Badge>
+function Reviewers ({ pr }: { pr: AuthoredPRRow }) {
   return (
     <div className='flex flex-wrap gap-1'>
       {pr.reviewers.map(({ reviewer, state }) => (
@@ -164,7 +161,7 @@ function Reviewers ({ pr }: { pr: AssignedPRRow }) {
   )
 }
 
-function ReviewDetail ({ pr }: { pr: AssignedPRRow }) {
+function ReviewDetail ({ pr }: { pr: AuthoredPRRow }) {
   return (
     <div className='grid gap-4 py-1 sm:grid-cols-2'>
       <div className='flex flex-col gap-1.5'>

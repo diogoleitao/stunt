@@ -17,7 +17,7 @@ export default async function DashboardPage () {
             <p className='text-muted-foreground'>
               {model.checkedAt === undefined
                 ? 'Waiting for the first check.'
-                : 'No Assigned PRs, and your Review inbox is empty.'}
+                : 'No Authored PRs, and your Review inbox is empty.'}
             </p>
           )
         : (
@@ -35,7 +35,7 @@ function OwnerCards ({ row }: { row: OwnerRow }) {
         {row.repositories.map(({ name, counts }) => (
           <div key={name} className='flex w-56 shrink-0 flex-col gap-2 rounded-lg border p-4'>
             <span className='truncate font-medium'>{name.slice(row.owner.length + 1)}</span>
-            <CardCount label='Assigned PRs' value={counts.assignedPRs} />
+            <CardCount label='Authored PRs' value={counts.authoredPRs} />
             <CardCount label='Review inbox' value={counts.reviewInbox} />
           </div>
         ))}

@@ -1,5 +1,5 @@
 import type { State } from '../data/store.ts'
-import type { AssignedPR, CIStatus, Review } from '../github/prs.ts'
+import type { AuthoredPR, CIStatus, Review } from '../github/prs.ts'
 import type { FeatureLink } from './features.ts'
 import type { IssueTracker } from './issue-trackers.ts'
 import { requestTime } from './request-time.ts'
@@ -8,15 +8,13 @@ export type { CIStatus }
 
 export type ReviewStatus = 'review required' | 'approved' | 'changes requested'
 
-export type AssignedPRRow = {
+export type AuthoredPRRow = {
   number: number;
   title: string;
   url: string;
   author: string;
   draft: boolean;
   reviewStatus: ReviewStatus;
-  // Pending review, so the row shows that in place of its reviewers.
-  pendingReview: boolean;
   // Where each reviewer stands: their standing verdict or comment, most
   // recent first, then everyone a review is still requested from, as GitHub
   // lists them. A reviewer still requested is pending whatever they said
@@ -41,7 +39,7 @@ export type FeatureGroup<Row> = {
   prs: Row[];
 }
 
-export type AssignedPRGroup = FeatureGroup<AssignedPRRow>
+export type AuthoredPRGroup = FeatureGroup<AuthoredPRRow>
 
 export type ReviewInboxGroup = FeatureGroup<ReviewInboxRow>
 
@@ -82,14 +80,14 @@ export type RepositoryModel = {
   // The Issue tracker its PRs are grouped by, null when it declares none
   // stunt groups by, which leaves every PR Unfiled.
   issueTracker: IssueTracker | null;
-  // How many Assigned PRs and Review inbox PRs it holds.
-  counts: { assignedPRs: number; reviewInbox: number };
+  // How many Authored PRs and Review inbox PRs it holds.
+  counts: { authoredPRs: number; reviewInbox: number };
   // Grouped by Feature: Unfiled first, its PRs most recently updated first,
   // then the Features by name, ignoring case, numbers in it by value, those of
   // one name with the most recently updated PR first, each Feature's PRs in
   // Ticket order.
-  assignedPRs: AssignedPRGroup[];
-  // Grouped by Feature in a GitHub repository, as Assigned PRs are, and all
+  authoredPRs: AuthoredPRGroup[];
+  // Grouped by Feature in a GitHub repository, as Authored PRs are, and all
   // Unfiled elsewhere. Unfiled, and PRs a Feature's Ticket order leaves
   // tied, oldest request first.
   reviewInbox: ReviewInboxGroup[];
@@ -132,7 +130,7 @@ const DECISIONS = {
   REVIEW_REQUIRED: 'review required',
   APPROVED: 'approved',
   CHANGES_REQUESTED: 'changes requested',
-} as const satisfies Record<NonNullable<AssignedPR['reviewDecision']>, ReviewStatus>
+} as const satisfies Record<NonNullable<AuthoredPR['reviewDecision']>, ReviewStatus>
 
 // A verdict is a review that approves or requests changes.
 function isVerdict (review: Review): boolean {
@@ -143,7 +141,7 @@ function isVerdict (review: Review): boolean {
 // review, except that a comment never replaces a verdict. A dismissed verdict
 // is no longer one, and GitHub keeps its submission time, so a comment after
 // it stands whether it came before or after the dismissal.
-function standingReviews (pr: AssignedPR): Review[] {
+function standingReviews (pr: AuthoredPR): Review[] {
   const standing = new Map<string, Review>()
   for (const review of pr.reviews) {
     if (review.author === pr.author) continue
@@ -157,7 +155,7 @@ function standingReviews (pr: AssignedPR): Review[] {
 // GitHub's review decision when it reports one. Otherwise any reviewer
 // requesting changes gives changes requested, else any approval gives
 // approved, else review required.
-function reviewStatus (pr: AssignedPR, reviews: Review[]): ReviewStatus {
+function reviewStatus (pr: AuthoredPR, reviews: Review[]): ReviewStatus {
   if (pr.reviewDecision !== null) return DECISIONS[pr.reviewDecision]
   const states = new Set(reviews.map((review) => review.state))
   if (states.has('CHANGES_REQUESTED')) return 'changes requested'
@@ -165,12 +163,12 @@ function reviewStatus (pr: AssignedPR, reviews: Review[]): ReviewStatus {
   return 'review required'
 }
 
-// Every repository with an Assigned PR or a Review inbox PR.
+// Every repository with an Authored PR or a Review inbox PR.
 function repositoryNames (state: State): string[] {
-  return [...new Set([...state.assignedPRs, ...state.reviewInbox].map((pr) => pr.repository))]
+  return [...new Set([...state.authoredPRs, ...state.reviewInbox].map((pr) => pr.repository))]
 }
 
-function reviewerRows (pr: AssignedPR, latestFirst: Review[]): ReviewerRow[] {
+function reviewerRows (pr: AuthoredPR, latestFirst: Review[]): ReviewerRow[] {
   const pending = new Set(pr.pendingReviewers)
   const reviewed = latestFirst.flatMap((review): ReviewerRow[] =>
     review.state === 'DISMISSED' || pending.has(review.author)
@@ -180,7 +178,7 @@ function reviewerRows (pr: AssignedPR, latestFirst: Review[]): ReviewerRow[] {
   return [...reviewed, ...pr.pendingReviewers.map((reviewer) => ({ reviewer, state: 'pending' as const }))]
 }
 
-function assignedPRRow (pr: AssignedPR, now: Date): AssignedPRRow {
+function authoredPRRow (pr: AuthoredPR, now: Date): AuthoredPRRow {
   const reviews = standingReviews(pr)
   const latestFirst = reviews.toSorted((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))
   return {
@@ -190,7 +188,6 @@ function assignedPRRow (pr: AssignedPR, now: Date): AssignedPRRow {
     author: pr.author,
     draft: pr.draft,
     reviewStatus: reviewStatus(pr, reviews),
-    pendingReview: pr.pendingReview,
     reviewers: reviewerRows(pr, latestFirst),
     updatedAgo: timeAgo(pr.updatedAt, now),
     updatedAt: pr.updatedAt,
@@ -259,19 +256,19 @@ function owners (repositories: RepositoryModel[]): OwnerRow[] {
 
 export function pageModel (state: State, now: Date): PageModel {
   const repositories = repositoryNames(state).map((name): RepositoryModel => {
-    const assignedPRs = state.assignedPRs.filter((pr) => pr.repository === name)
+    const authoredPRs = state.authoredPRs.filter((pr) => pr.repository === name)
     const reviewInbox = state.reviewInbox.filter((pr) => pr.repository === name)
     const issueTracker = state.issueTrackers[name] ?? null
     const links = state.featureLinks[name] ?? []
     return {
       name,
       issueTracker,
-      counts: { assignedPRs: assignedPRs.length, reviewInbox: reviewInbox.length },
-      assignedPRs: featureGroups(
-        assignedPRs,
+      counts: { authoredPRs: authoredPRs.length, reviewInbox: reviewInbox.length },
+      authoredPRs: featureGroups(
+        authoredPRs,
         links,
         (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
-        (pr) => assignedPRRow(pr, now)
+        (pr) => authoredPRRow(pr, now)
       ),
       // Only a GitHub repository groups its Review inbox by Feature.
       reviewInbox: featureGroups(

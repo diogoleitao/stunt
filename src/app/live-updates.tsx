@@ -40,7 +40,7 @@ export function LiveUpdates () {
       const shown = new Notification(title, { body, tag: `${sentAt} ${id}` })
       shown.onclick = () => {
         window.focus()
-        router.push(repositoryHref(repository, kind === 'review request' ? 'review-inbox' : 'assigned-prs'))
+        router.push(repositoryHref(repository, kind === 'review request' ? 'review-inbox' : 'authored-prs'))
       }
     }
   })
