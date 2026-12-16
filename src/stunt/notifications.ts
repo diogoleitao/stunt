@@ -30,6 +30,11 @@ export function reviewRequestId (pr: ReviewInboxPR): string {
   return `${pr.repository}#${pr.number} ${pr.request?.requestedAt ?? 'unknown'}`
 }
 
+// The repository of the Review request with id `id`.
+export function reviewRequestRepository (id: string): string {
+  return id.slice(0, id.indexOf('#'))
+}
+
 // How a Notification names a review's state.
 const REVIEW_STATE_NAME: Record<AnnouncedState, string> = {
   APPROVED: 'approved',

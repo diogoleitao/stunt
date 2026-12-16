@@ -9,8 +9,10 @@ import type { IssueTracker } from '../stunt/issue-trackers.ts'
 // no PR.
 export type State = CheckedPRs & {
   checkedAt?: string;
-  // The ids of the Review requests already announced, of those still in the
-  // Review inbox, so none is announced twice.
+  // The ids of the Review requests already announced, so none is announced
+  // twice: those still in the Review inbox, and, when a check or Repository
+  // check left out a PR the token may not read, every one announced before it
+  // in the repositories it covered.
   announced: string[];
   // The ids of the reviews on Authored PRs already announced, or recorded as
   // announced without a Notification, so none is announced twice. A state

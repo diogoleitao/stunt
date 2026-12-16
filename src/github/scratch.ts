@@ -1,5 +1,5 @@
 import type { GitHubClient } from './client.ts'
-import { dataOf, type GraphQLError, repositoryParameters, repositoryVariables } from './graphql.ts'
+import { dataOf, type GraphQLError, isUnreadableAt, repositoryParameters, repositoryVariables } from './graphql.ts'
 
 // A Local Markdown repository's `.scratch` tree: the text of each file in the
 // `issues` directory of each Feature directory, by file name, by Feature
@@ -51,18 +51,18 @@ type FeatureDirectoryObject = { entries?: { name: string; object: FileObject }[]
 type FeatureObject = { entries?: { name: string; object: FeatureDirectoryObject }[] }
 type ScratchObject = { entries?: { name: string; object: FeatureObject }[] }
 
-// A repository GitHub no longer finds, or the viewer cannot see, is null. A
+// A repository GitHub no longer finds, or the token may not read, is null. A
 // repository without `.scratch` has no object, and one whose `.scratch` is a
 // file has an object with no entries.
 type ScratchData = Record<`repository${number}`, { object: ScratchObject | null } | null | undefined>
 
-function isRepositoryNotFound (error: GraphQLError): boolean {
-  return error.type === 'NOT_FOUND' && /^repository\d+$/.test(String(error.path?.[0]))
+function isRepositoryUnreadable (error: GraphQLError): boolean {
+  return isUnreadableAt(error, /^repository\d+$/)
 }
 
 // The `.scratch` tree on the default branch of each of `repositories`, in
 // one query, by repository. A repository without `.scratch`, or that GitHub
-// does not find, is left out.
+// does not find or the token may not read, is left out.
 export async function fetchScratchTrees (
   github: GitHubClient,
   repositories: string[]
@@ -74,7 +74,7 @@ export async function fetchScratchTrees (
       expression: 'HEAD:.scratch',
       ...repositoryVariables(repositories),
     }),
-    isRepositoryNotFound
+    isRepositoryUnreadable
   )
   if (data === undefined) throw new Error('GitHub GraphQL response has no repositories')
   repositories.forEach((repository, i) => {

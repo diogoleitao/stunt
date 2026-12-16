@@ -43,7 +43,7 @@ type GraphQLCall = { query: string; variables: Record<string, unknown> }
 type Response = unknown | ((variables: Record<string, unknown>) => unknown)
 
 // A repository's answer to the query for its Issue tracker declaration.
-type Declaration = (typeof declarationsFull)['data']['repository0' | 'repository1'] | 'not found'
+type Declaration = (typeof declarationsFull)['data']['repository0' | 'repository1'] | 'not found' | 'forbidden'
 
 // The recorded answer of a repository with a declaration on its default
 // branch, one with none, and one GitHub does not find.
@@ -51,8 +51,17 @@ const DECLARED = declarationsFull.data.repository0
 const UNDECLARED = declarationsFull.data.repository1
 const NOT_FOUND = 'not found'
 
+// The answer for a repository or issue the token may not read, such as one in
+// an organization enforcing SAML the token is not authorized for.
+const FORBIDDEN = 'forbidden'
+
+// GitHub's error on what the token may not read at `path`.
+function forbidden (path: (string | number)[]) {
+  return { type: 'FORBIDDEN', path, message: 'Resource protected by organization SAML enforcement.' }
+}
+
 // An issue's answer to the query for the Tickets PR bodies name.
-type Ticket = (typeof ticketsFull)['data']['ticket0' | 'ticket1']['issue'] | 'not found'
+type Ticket = (typeof ticketsFull)['data']['ticket0' | 'ticket1']['issue'] | 'not found' | 'forbidden'
 
 // The recorded Ticket #12 of owner-1/repo-2, whose parent is Feature #1, and
 // Feature #1, which has no parent.
@@ -60,7 +69,7 @@ const PARENTED: Ticket = ticketsFull.data.ticket0.issue
 const PARENTLESS: Ticket = ticketsFull.data.ticket1.issue
 
 // A repository's answer to the query for its `.scratch` tree.
-type ScratchTree = (typeof scratchFull)['data']['repository0' | 'repository1'] | 'not found'
+type ScratchTree = (typeof scratchFull)['data']['repository0' | 'repository1'] | 'not found' | 'forbidden'
 
 // The recorded answer of a repository whose `.scratch` tree on its default
 // branch holds Features `cart-pending-changes`, with Tickets
@@ -149,8 +158,9 @@ function fakeGitHub (
         const errors: unknown[] = []
         for (let i = 0; `owner${i}` in variables; i++) {
           const tree = scratchTrees[`${variables[`owner${i}`]}/${variables[`name${i}`]}`] ?? UNSCRATCHED
-          data[`repository${i}`] = tree === NOT_FOUND ? null : tree
+          data[`repository${i}`] = tree === NOT_FOUND || tree === FORBIDDEN ? null : tree
           if (tree === NOT_FOUND) errors.push({ ...scratchFull.errors[0], path: [`repository${i}`] })
+          if (tree === FORBIDDEN) errors.push(forbidden([`repository${i}`]))
         }
         return structuredClone(errors.length === 0 ? { data } : { data, errors })
       }
@@ -162,8 +172,10 @@ function fakeGitHub (
           const key = `${variables[`owner${i}`]}/${variables[`name${i}`]}#${variables[`number${i}`]}`
           const ticket = tickets[key]
           if (ticket === undefined) throw new Error(`no recorded Ticket ${key}`)
-          data[`ticket${i}`] = { issue: ticket === NOT_FOUND ? null : ticket }
+          // A repository the token may not read is null, issue and all.
+          data[`ticket${i}`] = ticket === FORBIDDEN ? null : { issue: ticket === NOT_FOUND ? null : ticket }
           if (ticket === NOT_FOUND) errors.push({ ...ticketsFull.errors[0], path: [`ticket${i}`, 'issue'] })
+          if (ticket === FORBIDDEN) errors.push(forbidden([`ticket${i}`]))
         }
         return structuredClone(errors.length === 0 ? { data } : { data, errors })
       }
@@ -173,8 +185,9 @@ function fakeGitHub (
         const errors: unknown[] = []
         for (let i = 0; `owner${i}` in variables; i++) {
           const declaration = declarations[`${variables[`owner${i}`]}/${variables[`name${i}`]}`] ?? UNDECLARED
-          data[`repository${i}`] = declaration === NOT_FOUND ? null : declaration
+          data[`repository${i}`] = declaration === NOT_FOUND || declaration === FORBIDDEN ? null : declaration
           if (declaration === NOT_FOUND) errors.push({ ...declarationsFull.errors[0], path: [`repository${i}`] })
+          if (declaration === FORBIDDEN) errors.push(forbidden([`repository${i}`]))
         }
         return structuredClone(errors.length === 0 ? { data } : { data, errors })
       }
@@ -247,6 +260,20 @@ const NO_INBOX = { data: { ...inboxFull.data, inbox: { ...inboxFull.data.inbox, 
 const NO_AUTHORED = { data: { ...authoredFull.data, authored: { ...authoredFull.data.authored, nodes: [] } } }
 
 type RecordedInboxPR = (typeof inboxFull)['data']['inbox']['nodes'][number]
+
+// A check's response as GitHub answers it with each search's PRs.
+type Searches = { data: Record<'authored' | 'inbox', { nodes: ({ number: number } | null)[] }> }
+
+// `response` as GitHub answers it when the token may not read PR `number` in
+// search `key` either: null in its place, and an error on that place.
+function unreadable (response: Recorded & { errors?: object[] }, key: 'authored' | 'inbox', number: number) {
+  const { errors = [], ...rest } = response
+  const answered = structuredClone(rest) as Searches
+  const index = answered.data[key].nodes.findIndex((node) => node?.number === number)
+  if (index === -1) throw new Error(`no recorded PR #${number} in ${key}`)
+  answered.data[key].nodes[index] = null
+  return { ...answered, errors: [...errors, forbidden([key, 'nodes', index])] }
+}
 
 // One check's response: recorded Authored PRs and a recorded Review inbox,
 // which were recorded apart.
@@ -611,24 +638,37 @@ describe('a check', () => {
     expect(await app.pageModel()).toEqual(await modelOf(checkResponse(withoutPRs(10412, 136))))
   })
 
-  // GitHub answers null for a PR the token may not read, such as one in an
-  // organization enforcing SAML the token is not authorized for, with an
-  // error on its place in the search.
   it.each([
     ['authored', 136],
     ['inbox', 365],
   ] as const)('leaves out a PR in the %s search the token may not read, and keeps every other PR', async (key, number) => {
-    type Searches = { data: Record<typeof key, { nodes: ({ number: number } | null)[] }> }
-    const response = structuredClone(checkResponse(authoredFull, inboxFull)) as Searches
-    const readable = structuredClone(response)
-    const index = response.data[key].nodes.findIndex((node) => node?.number === number)
-    readable.data[key].nodes.splice(index, 1)
-    response.data[key].nodes[index] = null
-    const errors = [
-      { type: 'FORBIDDEN', path: [key, 'nodes', index], message: 'Resource protected by organization SAML enforcement.' },
-    ]
+    const response = checkResponse(authoredFull, inboxFull)
+    const readable = structuredClone(response) as Searches
+    readable.data[key].nodes = readable.data[key].nodes.filter((node) => node?.number !== number)
 
-    expect(await modelOf({ ...response, errors })).toEqual(await modelOf(readable))
+    expect(await modelOf(unreadable(response, key, number))).toEqual(await modelOf(readable))
+  })
+
+  it('warns once about the PRs it left out, with GitHub\'s reasons', async () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const response = unreadable(unreadable(checkResponse(authoredFull, inboxFull), 'authored', 136), 'inbox', 365)
+
+    await stunt(fakeGitHub([response])).check()
+
+    expect(warned).toHaveBeenCalledTimes(1)
+    expect(warned).toHaveBeenCalledWith(
+      'stunt: left out 2 PRs the token may not read: Resource protected by organization SAML enforcement.'
+    )
+    warned.mockRestore()
+  })
+
+  it('warns about nothing when it leaves out no PR', async () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await stunt(fakeGitHub([checkResponse(authoredFull, inboxFull)])).check()
+
+    expect(warned).not.toHaveBeenCalled()
+    warned.mockRestore()
   })
 
   it.each([
@@ -640,6 +680,33 @@ describe('a check', () => {
     await expect(stunt(fakeGitHub([{ ...checkResponse(authoredFull), errors }])).check()).rejects.toThrow(
       'GitHub GraphQL query failed: Resource not accessible'
     )
+  })
+
+  // GitHub answers the PR with a null reviewer, such as a team the token may
+  // not read, and an error on that reviewer.
+  it.each([
+    ['authored', 10412, 'reviewRequests', 0],
+    ['inbox', 10419, 'reviewRequests', 1],
+    ['inbox', 10419, 'timelineItems', 1],
+  ] as const)('keeps %s PR #%i, without a reviewer in its %s the token may not read', async (key, pr, field, at) => {
+    type Reviewer = { requestedReviewer: object | null }
+    type WithReviewers = {
+      data: Record<typeof key, { nodes: ({ number: number } & Record<typeof field, { nodes: Reviewer[] }>)[] }>;
+    }
+    const response = structuredClone(checkResponse(authoredFull, inboxFull)) as WithReviewers
+    const without = structuredClone(response)
+    const index = response.data[key].nodes.findIndex((node) => node.number === pr)
+    without.data[key].nodes[index][field].nodes.splice(at, 1)
+    response.data[key].nodes[index][field].nodes[at].requestedReviewer = null
+    const errors = [forbidden([key, 'nodes', index, field, 'nodes', at, 'requestedReviewer'])]
+
+    const model = await modelOf({ ...response, errors })
+
+    expect(model).toEqual(await modelOf(without))
+    const numbers = model.repositories.flatMap((repository) =>
+      [...repository.authoredPRs, ...repository.reviewInbox].flatMap((group) => group.prs.map((row) => row.number))
+    )
+    expect(numbers).toContain(pr)
   })
 
   it('keeps what the last check saw across restarts', async () => {
@@ -1429,6 +1496,38 @@ describe('Notifications', () => {
     expect(await app.check()).toEqual([])
   })
 
+  it('announces a Review request once, though a check between could not read its PR', async () => {
+    const readable = checkResponse(NO_AUTHORED, inboxHolding(368))
+    const app = stunt(fakeGitHub([readable, unreadable(readable, 'inbox', 368), readable]))
+    await app.check()
+
+    expect(await app.check()).toEqual([])
+    expect(await app.check()).toEqual([])
+  })
+
+  it('announces a Review request once, though a check between could not read its PR and a Repository check of another repository followed', async () => {
+    const readable = checkResponse(NO_AUTHORED, inboxHolding(368))
+    const app = stunt(
+      fakeGitHub([readable, unreadable(readable, 'inbox', 368), inRepository(readable, 'owner-1/repo-2'), readable])
+    )
+    await app.check()
+    await app.check()
+
+    expect(await app.checkRepository('owner-1/repo-2')).toEqual([])
+    expect(await app.check()).toEqual([])
+  })
+
+  it('announces a Review request once, though a Repository check of its repository between could not read its PR', async () => {
+    const readable = checkResponse(NO_AUTHORED, inboxHolding(368))
+    const app = stunt(
+      fakeGitHub([readable, unreadable(inRepository(readable, 'owner-1/repo-3'), 'inbox', 368), readable])
+    )
+    await app.check()
+
+    expect(await app.checkRepository('owner-1/repo-3')).toEqual([])
+    expect(await app.check()).toEqual([])
+  })
+
   it("announces each of a check's new Review requests apart, naming its PR and who requested it, by repository, oldest first", async () => {
     const notifications = await stunt(fakeGitHub([checkResponse(authoredFull, inboxHolding(10419, 10404, 368))])).check()
 
@@ -1786,6 +1885,16 @@ describe('the Issue tracker', () => {
     warned.mockRestore()
   })
 
+  it('is none for a repository the token may not read, whose PRs still show', async () => {
+    const app = stunt(fakeGitHub([checkResponse(authoredFull)], { 'owner-1/repo-2': FORBIDDEN }))
+
+    await app.check()
+
+    const model = await app.pageModel()
+    expect(issueTrackers(model)).toMatchObject({ 'owner-1/repo-2': null })
+    expect(groupsOf(model, 'owner-1/repo-2')).toEqual([{ feature: null, prs: rows('owner-1/repo-2', 10420, 10412, 9968) }])
+  })
+
   it('is read from the GitHub default branch of each repository without a clone, in one query', async () => {
     await clone(path.join(home(), 'repos', 'repo-1'), 'git@github.com:owner-1/repo-1.git', GITHUB)
     const github = fakeGitHub([checkResponse(authoredFull, inboxFull)], {
@@ -2041,6 +2150,7 @@ describe('Feature grouping in a Local Markdown repository without a clone', () =
   it.each([
     ['has no .scratch on its default branch', UNSCRATCHED],
     ['is one GitHub does not find', NOT_FOUND],
+    ['is one the token may not read', FORBIDDEN],
   ] as const)('leaves every Authored PR Unfiled in a repository that %s', async (_, tree) => {
     const app = stunt(
       fakeGitHub([checkResponse(authoredFull)], LOCAL_MARKDOWN_TRACKER, {}, { 'owner-2/repo-4': tree })
@@ -2295,6 +2405,17 @@ describe('Feature grouping in a GitHub repository', () => {
     const app = stunt(
       fakeGitHub([checkResponse(response)], GITHUB_TRACKER, { 'owner-1/repo-2#99999': NOT_FOUND })
     )
+
+    await app.check()
+
+    expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
+      { feature: null, prs: rows('owner-1/repo-2', 10420, 10412, 9968) },
+    ])
+  })
+
+  it('leaves a PR Unfiled when the token may not read the repository of the issue its body names', async () => {
+    const response = withPR(10420, withBody('Closes #12'))
+    const app = stunt(fakeGitHub([checkResponse(response)], GITHUB_TRACKER, { 'owner-1/repo-2#12': FORBIDDEN }))
 
     await app.check()
 

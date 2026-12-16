@@ -1,5 +1,5 @@
 import type { GitHubClient } from './client.ts'
-import { dataOf, type GraphQLError, issueParameters, issueVariables } from './graphql.ts'
+import { dataOf, type GraphQLError, isUnreadableAt, issueParameters, issueVariables } from './graphql.ts'
 import type { PRRef } from './prs.ts'
 
 // An issue a PR's body names as its Ticket, with its parent issue, if any,
@@ -46,12 +46,12 @@ type IssueNode = {
   parent: { url: string; title: string; subIssues: { nodes: { url: string }[] } } | null;
 }
 
-// A repository or issue GitHub does not find, or the viewer cannot see, is
+// A repository or issue GitHub does not find, or the token may not read, is
 // null, and so is a PR named as an issue.
 type TicketsData = Record<`ticket${number}`, { issue: IssueNode | null } | null | undefined>
 
-function isTicketNotFound (error: GraphQLError): boolean {
-  return error.type === 'NOT_FOUND' && /^ticket\d+$/.test(String(error.path?.[0]))
+function isTicketUnreadable (error: GraphQLError): boolean {
+  return isUnreadableAt(error, /^ticket\d+$/)
 }
 
 // Where in a check's Tickets an issue is: its repository and number.
@@ -60,13 +60,14 @@ export function ticketKey ({ repository, number }: PRRef): string {
 }
 
 // Each of `tickets`, by its repository and number, in one query, by
-// `ticketKey`. An issue GitHub does not find is left out.
+// `ticketKey`. An issue GitHub does not find, or the token may not read, is
+// left out.
 export async function fetchTickets (github: GitHubClient, tickets: PRRef[]): Promise<Map<string, TicketIssue>> {
   const issues = new Map<string, TicketIssue>()
   if (tickets.length === 0) return issues
   const data = dataOf<TicketsData>(
     await github.graphql(ticketsQuery(tickets.length), issueVariables(tickets)),
-    isTicketNotFound
+    isTicketUnreadable
   )
   if (data === undefined) throw new Error('GitHub GraphQL response has no Tickets')
   tickets.forEach((ticket, i) => {

@@ -229,15 +229,29 @@ function isSearchedPRForbidden (error: GraphQLError): boolean {
   )
 }
 
-// The errors a check leaves out: what it reads of a PR is null in their place.
-function isIgnored (error: GraphQLError): boolean {
-  return isCIStatusForbidden(error) || isSearchedPRForbidden(error)
+// Whether GitHub refused to let the token read one reviewer a review is
+// requested from on a PR a search found, such as a team it may not read.
+function isRequestedReviewerForbidden (error: GraphQLError): boolean {
+  const path = error.path ?? []
+  return (
+    error.type === 'FORBIDDEN' &&
+    (path[0] === 'authored' || path[0] === 'inbox') &&
+    path.at(-1) === 'requestedReviewer'
+  )
 }
 
-function decode (body: unknown): CheckData {
+// The errors a check leaves out: the PR, or the part of it GitHub refused, is
+// null in their place.
+function isIgnored (error: GraphQLError): boolean {
+  return isCIStatusForbidden(error) || isSearchedPRForbidden(error) || isRequestedReviewerForbidden(error)
+}
+
+// A check query's data, and the errors on the PRs its searches skipped.
+function decode (body: unknown): { data: CheckData; skipped: GraphQLError[] } {
   const data = dataOf<CheckData>(body, isIgnored)
   if (data?.viewer === undefined) throw new Error('GitHub GraphQL response has no viewer')
-  return data
+  const { errors = [] } = body as { errors?: GraphQLError[] }
+  return { data, skipped: errors.filter(isSearchedPRForbidden) }
 }
 
 // One search's paging: whether it has another page, and the cursor to ask
@@ -362,12 +376,13 @@ export function isRepositoryName (name: string): boolean {
   return REPOSITORY_NAME.test(name)
 }
 
-// What a check sees, of `repository` alone when given, and the viewer's
-// login.
+// What a check sees, of `repository` alone when given, the viewer's login,
+// and whether the Review inbox search skipped a PR the token may not read.
+// Skipped PRs are warned about once, with GitHub's reasons.
 export async function fetchPRs (
   github: GitHubClient,
   repository?: string
-): Promise<{ viewer: string; prs: CheckedPRs }> {
+): Promise<{ viewer: string; prs: CheckedPRs; inboxSkipped: boolean }> {
   if (repository !== undefined && !isRepositoryName(repository)) {
     throw new Error(`not a repository name: ${JSON.stringify(repository)}`)
   }
@@ -376,11 +391,12 @@ export async function fetchPRs (
   const inbox: InboxNode[] = []
   const authoredPaging: Paging = { more: true, after: null }
   const inboxPaging: Paging = { more: true, after: null }
+  const skipped: GraphQLError[] = []
   let viewer = ''
   while (authoredPaging.more || inboxPaging.more) {
     const withAuthored = authoredPaging.more
     const withInbox = inboxPaging.more
-    const data = decode(
+    const { data, skipped: skippedNow } = decode(
       await github.graphql(CHECK_QUERY, {
         first: PAGE_SIZE,
         authored: withAuthored,
@@ -392,12 +408,19 @@ export async function fetchPRs (
       })
     )
     viewer = data.viewer.login
+    skipped.push(...skippedNow)
     if (withAuthored) follow(authoredPaging, data.authored, authored)
     if (withInbox) follow(inboxPaging, data.inbox, inbox)
+  }
+  if (skipped.length > 0) {
+    const reasons = [...new Set(skipped.map((error) => error.message))].join('; ')
+    const count = skipped.length === 1 ? '1 PR' : `${skipped.length} PRs`
+    console.warn(`stunt: left out ${count} the token may not read: ${reasons}`)
   }
   const open = (node: PRNode) => node.state === 'OPEN'
   return {
     viewer,
+    inboxSkipped: skipped.some((error) => error.path?.[0] === 'inbox'),
     prs: {
       authoredPRs: authored.filter(open).map(authoredPR),
       reviewInbox: inbox
