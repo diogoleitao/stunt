@@ -1,7 +1,7 @@
 import type { GitHubClient } from './client.ts'
 import { dataOf, type GraphQLError } from './graphql.ts'
 
-export type AssignedPR = {
+export type AuthoredPR = {
   repository: string;
   number: number;
   title: string;
@@ -15,9 +15,6 @@ export type AssignedPR = {
   reviews: Review[];
   // Who a review is still requested from: user logins and team slugs.
   pendingReviewers: string[];
-  // Someone else authored it, and a direct Review request for the viewer is
-  // pending on it or the viewer never submitted a review on it.
-  pendingReview: boolean;
   // The issue its body names as its Ticket, null when it names none.
   ticket: number | null;
   // Its CI status, null when nothing is reported on its latest commit or the
@@ -63,19 +60,19 @@ const PAGE_SIZE = 100
 // A PR by its repository and number.
 export type PRRef = { repository: string; number: number }
 
-// The searches of one check: every open PR listing the viewer as an
-// assignee, drafts included, whoever authored it, and every open PR with a
-// Review request for the viewer.
-const ASSIGNED_SEARCH = 'is:pr is:open assignee:@me'
+// The searches of one check: every open PR the viewer authored, drafts
+// included, whoever is assigned to it, and every open PR with a Review
+// request for the viewer.
+const AUTHORED_SEARCH = 'is:pr is:open author:@me'
 const INBOX_SEARCH = 'is:pr is:open user-review-requested:@me'
 
 // One check: the viewer and both searches. The search index lags behind
 // merges, closes, and withdrawn requests, so each PR's own state and pending
 // requests are fetched too. A page that overflows is followed by querying
 // only its own search.
-const CHECK_QUERY = `query Check($first: Int!, $assigned: Boolean!, $assignedSearch: String!, $assignedAfter: String, $inbox: Boolean!, $inboxSearch: String!, $inboxAfter: String) {
+const CHECK_QUERY = `query Check($first: Int!, $authored: Boolean!, $authoredSearch: String!, $authoredAfter: String, $inbox: Boolean!, $inboxSearch: String!, $inboxAfter: String) {
   viewer { login }
-  assigned: search(query: $assignedSearch, type: ISSUE, first: $first, after: $assignedAfter) @include(if: $assigned) {
+  authored: search(query: $authoredSearch, type: ISSUE, first: $first, after: $authoredAfter) @include(if: $authored) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest { ...PR }
@@ -201,14 +198,15 @@ type InboxNode = PRNode & {
   readyEvents: { nodes: { createdAt: string }[] };
 }
 
+// A search's page. A PR the token may not read is null.
 type SearchPage<Node> = {
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
-  nodes: Node[];
+  nodes: (Node | null)[];
 }
 
 type CheckData = {
   viewer: { login: string };
-  assigned?: SearchPage<PRNode>;
+  authored?: SearchPage<PRNode>;
   inbox?: SearchPage<InboxNode>;
 }
 
@@ -218,10 +216,42 @@ function isCIStatusForbidden (error: GraphQLError): boolean {
   return error.type === 'FORBIDDEN' && error.path?.includes('commits') === true
 }
 
-function decode (body: unknown): CheckData {
-  const data = dataOf<CheckData>(body, isCIStatusForbidden)
+// Whether GitHub refused to let the token read one PR a search found, such as
+// one in an organization enforcing SAML the token is not authorized for.
+function isSearchedPRForbidden (error: GraphQLError): boolean {
+  const path = error.path ?? []
+  return (
+    error.type === 'FORBIDDEN' &&
+    path.length === 3 &&
+    (path[0] === 'authored' || path[0] === 'inbox') &&
+    path[1] === 'nodes' &&
+    typeof path[2] === 'number'
+  )
+}
+
+// Whether GitHub refused to let the token read one reviewer a review is
+// requested from on a PR a search found, such as a team it may not read.
+function isRequestedReviewerForbidden (error: GraphQLError): boolean {
+  const path = error.path ?? []
+  return (
+    error.type === 'FORBIDDEN' &&
+    (path[0] === 'authored' || path[0] === 'inbox') &&
+    path.at(-1) === 'requestedReviewer'
+  )
+}
+
+// The errors a check leaves out: the PR, or the part of it GitHub refused, is
+// null in their place.
+function isIgnored (error: GraphQLError): boolean {
+  return isCIStatusForbidden(error) || isSearchedPRForbidden(error) || isRequestedReviewerForbidden(error)
+}
+
+// A check query's data, and the errors on the PRs its searches skipped.
+function decode (body: unknown): { data: CheckData; skipped: GraphQLError[] } {
+  const data = dataOf<CheckData>(body, isIgnored)
   if (data?.viewer === undefined) throw new Error('GitHub GraphQL response has no viewer')
-  return data
+  const { errors = [] } = body as { errors?: GraphQLError[] }
+  return { data, skipped: errors.filter(isSearchedPRForbidden) }
 }
 
 // One search's paging: whether it has another page, and the cursor to ask
@@ -230,7 +260,7 @@ type Paging = { more: boolean; after: string | null }
 
 function follow<Node> (paging: Paging, page: SearchPage<Node> | undefined, into: Node[]): void {
   if (page === undefined) throw new Error('GitHub GraphQL response has no search results')
-  into.push(...page.nodes)
+  into.push(...page.nodes.filter((node) => node !== null))
   paging.more = page.pageInfo.hasNextPage
   paging.after = page.pageInfo.endCursor
 }
@@ -258,8 +288,7 @@ function ticket (node: PRNode): number | null {
   return number === undefined ? null : Number(number)
 }
 
-function assignedPR (node: PRNode, viewer: string): AssignedPR {
-  const reviews = submittedReviews(node)
+function authoredPR (node: PRNode): AuthoredPR {
   return {
     repository: node.repository.nameWithOwner,
     number: node.number,
@@ -269,15 +298,12 @@ function assignedPR (node: PRNode, viewer: string): AssignedPR {
     draft: node.isDraft,
     updatedAt: node.updatedAt,
     reviewDecision: node.reviewDecision,
-    reviews,
+    reviews: submittedReviews(node),
     // A request whose reviewer the viewer cannot see has no reviewer.
     pendingReviewers: node.reviewRequests.nodes.flatMap(({ requestedReviewer: reviewer }) => {
       if (reviewer === null) return []
       return [reviewer.__typename === 'Team' ? reviewer.combinedSlug : reviewer.login]
     }),
-    pendingReview:
-      login(node.author) !== viewer &&
-      (isRequested(node, viewer) || !reviews.some((review) => review.author === viewer)),
     ticket: ticket(node),
     ciStatus: ciStatus(node),
   }
@@ -337,7 +363,7 @@ function reviewInboxPR (node: InboxNode, viewer: string): ReviewInboxPR | undefi
 
 // What a check saw.
 export type CheckedPRs = {
-  assignedPRs: AssignedPR[];
+  authoredPRs: AuthoredPR[];
   reviewInbox: ReviewInboxPR[];
 }
 
@@ -350,44 +376,53 @@ export function isRepositoryName (name: string): boolean {
   return REPOSITORY_NAME.test(name)
 }
 
-// What a check sees, of `repository` alone when given, and the viewer's
-// login.
+// What a check sees, of `repository` alone when given, the viewer's login,
+// and whether the Review inbox search skipped a PR the token may not read.
+// Skipped PRs are warned about once, with GitHub's reasons.
 export async function fetchPRs (
   github: GitHubClient,
   repository?: string
-): Promise<{ viewer: string; prs: CheckedPRs }> {
+): Promise<{ viewer: string; prs: CheckedPRs; inboxSkipped: boolean }> {
   if (repository !== undefined && !isRepositoryName(repository)) {
     throw new Error(`not a repository name: ${JSON.stringify(repository)}`)
   }
   const within = repository === undefined ? '' : ` repo:${repository}`
-  const assigned: PRNode[] = []
+  const authored: PRNode[] = []
   const inbox: InboxNode[] = []
-  const assignedPaging: Paging = { more: true, after: null }
+  const authoredPaging: Paging = { more: true, after: null }
   const inboxPaging: Paging = { more: true, after: null }
+  const skipped: GraphQLError[] = []
   let viewer = ''
-  while (assignedPaging.more || inboxPaging.more) {
-    const withAssigned = assignedPaging.more
+  while (authoredPaging.more || inboxPaging.more) {
+    const withAuthored = authoredPaging.more
     const withInbox = inboxPaging.more
-    const data = decode(
+    const { data, skipped: skippedNow } = decode(
       await github.graphql(CHECK_QUERY, {
         first: PAGE_SIZE,
-        assigned: withAssigned,
-        assignedSearch: ASSIGNED_SEARCH + within,
-        assignedAfter: assignedPaging.after,
+        authored: withAuthored,
+        authoredSearch: AUTHORED_SEARCH + within,
+        authoredAfter: authoredPaging.after,
         inbox: withInbox,
         inboxSearch: INBOX_SEARCH + within,
         inboxAfter: inboxPaging.after,
       })
     )
     viewer = data.viewer.login
-    if (withAssigned) follow(assignedPaging, data.assigned, assigned)
+    skipped.push(...skippedNow)
+    if (withAuthored) follow(authoredPaging, data.authored, authored)
     if (withInbox) follow(inboxPaging, data.inbox, inbox)
+  }
+  if (skipped.length > 0) {
+    const reasons = [...new Set(skipped.map((error) => error.message))].join('; ')
+    const count = skipped.length === 1 ? '1 PR' : `${skipped.length} PRs`
+    console.warn(`stunt: left out ${count} the token may not read: ${reasons}`)
   }
   const open = (node: PRNode) => node.state === 'OPEN'
   return {
     viewer,
+    inboxSkipped: skipped.some((error) => error.path?.[0] === 'inbox'),
     prs: {
-      assignedPRs: assigned.filter(open).map((node) => assignedPR(node, viewer)),
+      authoredPRs: authored.filter(open).map(authoredPR),
       reviewInbox: inbox
         .filter(open)
         .map((node) => reviewInboxPR(node, viewer))

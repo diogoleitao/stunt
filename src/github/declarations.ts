@@ -1,5 +1,5 @@
 import type { GitHubClient } from './client.ts'
-import { dataOf, type GraphQLError, repositoryParameters, repositoryVariables } from './graphql.ts'
+import { dataOf, type GraphQLError, isUnreadableAt, repositoryParameters, repositoryVariables } from './graphql.ts'
 
 // The file at $expression in each repository, by its owner and name. HEAD is
 // the repository's default branch.
@@ -16,17 +16,17 @@ function declarationsQuery (count: number): string {
 }`
 }
 
-// A repository GitHub no longer finds, or the viewer cannot see, is null. A
+// A repository GitHub no longer finds, or the token may not read, is null. A
 // missing file, or a binary one, has no text.
 type DeclarationsData = Record<`repository${number}`, { object: { text?: string | null } | null } | null | undefined>
 
-function isRepositoryNotFound (error: GraphQLError): boolean {
-  return error.type === 'NOT_FOUND' && /^repository\d+$/.test(String(error.path?.[0]))
+function isRepositoryUnreadable (error: GraphQLError): boolean {
+  return isUnreadableAt(error, /^repository\d+$/)
 }
 
 // The text of the file at `file` on the default branch of each of
 // `repositories`, in one query, by repository. A repository without the file,
-// or that GitHub does not find, is left out.
+// or that GitHub does not find or the token may not read, is left out.
 export async function fetchDeclarations (
   github: GitHubClient,
   repositories: string[],
@@ -39,7 +39,7 @@ export async function fetchDeclarations (
       expression: `HEAD:${file}`,
       ...repositoryVariables(repositories),
     }),
-    isRepositoryNotFound
+    isRepositoryUnreadable
   )
   if (data === undefined) throw new Error('GitHub GraphQL response has no repositories')
   repositories.forEach((repository, i) => {

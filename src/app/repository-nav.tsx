@@ -14,7 +14,7 @@ const DASHBOARD_HREF = '/'
 type Counts = RepositoryModel['counts']
 
 // The sidebar's links: the dashboard with the totals of every repository,
-// then each owner's repositories under the owner, each with its Assigned PR
+// then each owner's repositories under the owner, each with its Authored PR
 // and Review inbox counts, marking the one on screen.
 export function RepositoryNav ({ owners }: { owners: OwnerRow[] }) {
   const pathname = usePathname()
@@ -22,10 +22,10 @@ export function RepositoryNav ({ owners }: { owners: OwnerRow[] }) {
     .flatMap((row) => row.repositories)
     .reduce<Counts>(
       (total, { counts }) => ({
-        assignedPRs: total.assignedPRs + counts.assignedPRs,
+        authoredPRs: total.authoredPRs + counts.authoredPRs,
         reviewInbox: total.reviewInbox + counts.reviewInbox,
       }),
-      { assignedPRs: 0, reviewInbox: 0 }
+      { authoredPRs: 0, reviewInbox: 0 }
     )
   return (
     <nav aria-label='Repositories' className='flex flex-col gap-4 p-2'>
@@ -59,7 +59,7 @@ export function RepositoryNav ({ owners }: { owners: OwnerRow[] }) {
 function CountPair ({ counts }: { counts: Counts }) {
   return (
     <>
-      <Count title='Assigned PRs' icon={<GitPullRequest />} value={counts.assignedPRs} />
+      <Count title='Authored PRs' icon={<GitPullRequest />} value={counts.authoredPRs} />
       <Count title='Review inbox' icon={<Inbox />} value={counts.reviewInbox} />
     </>
   )

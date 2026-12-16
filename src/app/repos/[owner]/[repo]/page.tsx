@@ -1,5 +1,5 @@
 import { connection } from 'next/server'
-import { AssignedPRTable } from '../../../assigned-pr-table.tsx'
+import { AuthoredPRTable } from '../../../authored-pr-table.tsx'
 import { appStunt } from '../../../app-stunt.ts'
 import { CheckNowButton } from '../../../check-now-button.tsx'
 import { RepositoryPageTabs } from '../../../repository-page-tabs.tsx'
@@ -29,15 +29,15 @@ export default async function RepositoryPage ({
       </div>
       <RepositoryPageTabs
         name={name}
-        counts={repository?.counts ?? { assignedPRs: 0, reviewInbox: 0 }}
+        counts={repository?.counts ?? { authoredPRs: 0, reviewInbox: 0 }}
         panels={{
-          'assigned-prs':
-            repository === undefined || repository.assignedPRs.length === 0
+          'authored-prs':
+            repository === undefined || repository.authoredPRs.length === 0
               ? (
-                  <p className='text-muted-foreground'>No Assigned PRs in {name}.</p>
+                  <p className='text-muted-foreground'>No Authored PRs in {name}.</p>
                 )
               : (
-                  <AssignedPRTable groups={repository.assignedPRs} />
+                  <AuthoredPRTable groups={repository.authoredPRs} />
                 ),
           'review-inbox':
             repository === undefined || repository.reviewInbox.length === 0

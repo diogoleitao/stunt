@@ -2,7 +2,7 @@ import { locateClones } from '../clones/clones.ts'
 import { readConfig } from '../config/config.ts'
 import { openStore, type State } from '../data/store.ts'
 import type { GitHubClient } from '../github/client.ts'
-import { type AssignedPR, fetchPRs, type PRRef, type ReviewInboxPR } from '../github/prs.ts'
+import { type AuthoredPR, fetchPRs, type PRRef, type ReviewInboxPR } from '../github/prs.ts'
 import { fetchThreadReplies } from '../github/reviews.ts'
 import { readFeatureLinks } from './features.ts'
 import { readIssueTrackers } from './issue-trackers.ts'
@@ -10,6 +10,7 @@ import {
   type Notification,
   notifications,
   reviewRequestId,
+  reviewRequestRepository,
   type ReviewToAnnounce,
   type SubmittedReview,
 } from './notifications.ts'
@@ -39,26 +40,26 @@ function prId ({ repository, number }: PRRef): string {
   return `${repository}#${number}`
 }
 
-// The reviews submitted on Assigned PR `pr`, each with its PR.
-function submittedReviews (pr: AssignedPR): SubmittedReview[] {
+// The reviews submitted on Authored PR `pr`, each with its PR.
+function submittedReviews (pr: AuthoredPR): SubmittedReview[] {
   return pr.reviews.map((review) => ({ pr, review }))
 }
 
 // The ids of every review submitted on `prs`.
-function reviewIds (prs: AssignedPR[]): string[] {
+function reviewIds (prs: AuthoredPR[]): string[] {
   return prs.flatMap((pr) => pr.reviews.map((review) => review.id))
 }
 
-// The reviews someone other than `viewer` submitted on `assignedPRs` that
+// The reviews someone other than `viewer` submitted on `authoredPRs` that
 // `state` does not record as announced, leaving out those already dismissed.
-// Only a PR `state` already holds as an Assigned PR has any: those on a PR
+// Only a PR `state` already holds as an Authored PR has any: those on a PR
 // the first time it is seen are recorded without a Notification, and so is
 // every review when `state` has no record of announced reviews.
-function newReviews (state: State, assignedPRs: AssignedPR[], viewer: string): ReviewToAnnounce[] {
+function newReviews (state: State, authoredPRs: AuthoredPR[], viewer: string): ReviewToAnnounce[] {
   if (state.announcedReviews === undefined) return []
   const announced = new Set(state.announcedReviews)
-  const known = new Set(state.assignedPRs.map(prId))
-  return assignedPRs
+  const known = new Set(state.authoredPRs.map(prId))
+  return authoredPRs
     .filter((pr) => known.has(prId(pr)))
     .flatMap(submittedReviews)
     .filter((submitted): submitted is ReviewToAnnounce =>
@@ -68,6 +69,11 @@ function newReviews (state: State, assignedPRs: AssignedPR[], viewer: string): R
     )
 }
 
+// The ids of the Review requests `kept` and those of `inbox`, each once.
+function announcedIds (kept: string[], inbox: ReviewInboxPR[]): string[] {
+  return [...new Set([...kept, ...inbox.map(reviewRequestId)])]
+}
+
 export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOptions) {
   const store = openStore(dataDir)
 
@@ -75,29 +81,31 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
   // reads the Issue tracker of each repository it saw and the Features its PRs
   // ship. Asks once more, only when it saw new comment reviews, which of them
   // are replies in threads. `reviewsToAnnounce` gives the new reviews in a
-  // state, those replies left out.
+  // state, those replies left out. `inboxSkipped` tells whether the Review
+  // inbox search skipped a PR the token may not read.
   async function look (repository?: string) {
     const config = await readConfig(configPath, home)
-    const { viewer, prs } = await fetchPRs(github, repository)
-    const comments = newReviews(await store.load(), prs.assignedPRs, viewer).filter(
+    const { viewer, prs, inboxSkipped } = await fetchPRs(github, repository)
+    const comments = newReviews(await store.load(), prs.authoredPRs, viewer).filter(
       ({ review }) => review.state === 'COMMENTED'
     )
     const threadReplies = await fetchThreadReplies(github, comments.map(({ review }) => review.id))
     const reviewsToAnnounce = (state: State) =>
-      newReviews(state, prs.assignedPRs, viewer).filter(({ review }) => !threadReplies.has(review.id))
-    const repositories = new Set([...prs.assignedPRs, ...prs.reviewInbox].map((pr) => pr.repository))
+      newReviews(state, prs.authoredPRs, viewer).filter(({ review }) => !threadReplies.has(review.id))
+    const repositories = new Set([...prs.authoredPRs, ...prs.reviewInbox].map((pr) => pr.repository))
     const clones = await locateClones(config)
     const issueTrackers = await readIssueTrackers(github, [...repositories], clones)
     const featureLinks = await readFeatureLinks(github, prs, issueTrackers, clones)
-    return { prs, reviewsToAnnounce, issueTrackers, featureLinks }
+    return { prs, inboxSkipped, reviewsToAnnounce, issueTrackers, featureLinks }
   }
 
   // Looks at every repository and stores what it saw. Resolves to the
   // Notifications announcing the Review requests and reviews not announced
-  // before.
+  // before. A Review request whose PR the Review inbox search skipped stays
+  // announced, so it is not announced again once its PR can be read.
   async function check (): Promise<Notification[]> {
     const checkedAt = clock.now().toISOString()
-    const { prs, reviewsToAnnounce, issueTrackers, featureLinks } = await look()
+    const { prs, inboxSkipped, reviewsToAnnounce, issueTrackers, featureLinks } = await look()
     let unannounced: ReviewInboxPR[] = []
     let unannouncedReviews: ReviewToAnnounce[] = []
     await store.update((state) => {
@@ -107,8 +115,8 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
       return {
         checkedAt,
         ...prs,
-        announced: prs.reviewInbox.map(reviewRequestId),
-        announcedReviews: reviewIds(prs.assignedPRs),
+        announced: announcedIds(inboxSkipped ? state.announced : [], prs.reviewInbox),
+        announcedReviews: reviewIds(prs.authoredPRs),
         issueTrackers,
         featureLinks,
       }
@@ -121,9 +129,10 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
   // other repository and the check time as they were. Resolves to the
   // Notifications announcing its Review requests and reviews not announced
   // before. A state with no record of announced reviews keeps none, so the
-  // next check records every review.
+  // next check records every review. Its repository's Review requests stay
+  // announced when the Review inbox search skipped a PR, as in a check.
   async function checkRepository (repository: string): Promise<Notification[]> {
-    const { prs, reviewsToAnnounce, issueTrackers, featureLinks } = await look(repository)
+    const { prs, inboxSkipped, reviewsToAnnounce, issueTrackers, featureLinks } = await look(repository)
     const other = (name: string) => repositoryKey(name) !== repositoryKey(repository)
     const others = <Value>(byRepository: Record<string, Value>) =>
       Object.fromEntries(Object.entries(byRepository).filter(([name]) => other(name)))
@@ -134,18 +143,18 @@ export function openStunt ({ github, dataDir, configPath, home, clock }: StuntOp
       unannounced = prs.reviewInbox.filter((pr) => !announced.has(reviewRequestId(pr)))
       unannouncedReviews = reviewsToAnnounce(state)
       const otherInbox = state.reviewInbox.filter((pr) => other(pr.repository))
-      const otherRequests = new Set(otherInbox.map(reviewRequestId))
-      const otherAssigned = state.assignedPRs.filter((pr) => other(pr.repository))
-      const otherReviews = new Set(reviewIds(otherAssigned))
+      const kept = state.announced.filter((id) => inboxSkipped || other(reviewRequestRepository(id)))
+      const otherAuthored = state.authoredPRs.filter((pr) => other(pr.repository))
+      const otherReviews = new Set(reviewIds(otherAuthored))
       return {
         ...state,
-        assignedPRs: [...otherAssigned, ...prs.assignedPRs],
+        authoredPRs: [...otherAuthored, ...prs.authoredPRs],
         reviewInbox: [...otherInbox, ...prs.reviewInbox],
-        announced: [...state.announced.filter((id) => otherRequests.has(id)), ...prs.reviewInbox.map(reviewRequestId)],
+        announced: announcedIds(kept, prs.reviewInbox),
         announcedReviews:
           state.announcedReviews === undefined
             ? undefined
-            : [...state.announcedReviews.filter((id) => otherReviews.has(id)), ...reviewIds(prs.assignedPRs)],
+            : [...state.announcedReviews.filter((id) => otherReviews.has(id)), ...reviewIds(prs.authoredPRs)],
         issueTrackers: { ...others(state.issueTrackers), ...issueTrackers },
         featureLinks: { ...others(state.featureLinks), ...featureLinks },
       }

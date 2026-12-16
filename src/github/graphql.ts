@@ -10,6 +10,13 @@ export function dataOf<Data> (body: unknown, ignored: (error: GraphQLError) => b
   return data
 }
 
+// Whether GitHub does not find, or the token may not read, what a query asks
+// for at an alias matching `alias`, such as a repository in an organization
+// enforcing SAML the token is not authorized for. It answers null there.
+export function isUnreadableAt (error: GraphQLError, alias: RegExp): boolean {
+  return (error.type === 'NOT_FOUND' || error.type === 'FORBIDDEN') && alias.test(String(error.path?.[0]))
+}
+
 // The variable definitions naming `count` repositories by their index:
 // $owner0 and $name0, $owner1 and $name1, and so on.
 export function repositoryParameters (count: number): string {

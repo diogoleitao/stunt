@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { AssignedPRGroup, AssignedPRRow, ReviewInboxGroup, ReviewInboxRow } from '../stunt/page-model.ts'
-import { nextSort, sortedAssignedPRs, sortedReviewInbox } from './sorted-groups.ts'
+import type { AuthoredPRGroup, AuthoredPRRow, ReviewInboxGroup, ReviewInboxRow } from '../stunt/page-model.ts'
+import { nextSort, sortedAuthoredPRs, sortedReviewInbox } from './sorted-groups.ts'
 
-// An Assigned PR row; only its number and when it was updated matter here.
-function assigned (number: number, updatedAt: string): AssignedPRRow {
+// An Authored PR row; only its number and when it was updated matter here.
+function authored (number: number, updatedAt: string): AuthoredPRRow {
   return {
     number,
     title: `PR ${number}`,
@@ -11,7 +11,6 @@ function assigned (number: number, updatedAt: string): AssignedPRRow {
     author: 'user-1',
     draft: false,
     reviewStatus: 'review required',
-    pendingReview: false,
     reviewers: [],
     updatedAgo: '',
     updatedAt,
@@ -27,53 +26,53 @@ function numbers (groups: { feature: string | null; prs: { number: number }[] }[
 }
 
 // Unfiled, then Feature A in Ticket order, as the page model gives them.
-const ASSIGNED: AssignedPRGroup[] = [
+const AUTHORED: AuthoredPRGroup[] = [
   {
     feature: null,
-    prs: [assigned(3, '2026-11-03T00:00:00Z'), assigned(9, '2026-11-01T00:00:00Z'), assigned(5, '2026-10-30T00:00:00Z')],
+    prs: [authored(3, '2026-11-03T00:00:00Z'), authored(9, '2026-11-01T00:00:00Z'), authored(5, '2026-10-30T00:00:00Z')],
   },
-  { feature: 'Feature A', prs: [assigned(2, '2026-10-29T00:00:00Z'), assigned(7, '2026-11-02T00:00:00Z')] },
+  { feature: 'Feature A', prs: [authored(2, '2026-10-29T00:00:00Z'), authored(7, '2026-11-02T00:00:00Z')] },
 ]
 
-describe('Assigned PRs sorted by column', () => {
+describe('Authored PRs sorted by column', () => {
   it('are in the default order with no sort', () => {
-    expect(sortedAssignedPRs(ASSIGNED, null)).toEqual(ASSIGNED)
+    expect(sortedAuthoredPRs(AUTHORED, null)).toEqual(AUTHORED)
   })
 
   it("by PR, order each group's PRs by number, groups in place", () => {
-    expect(numbers(sortedAssignedPRs(ASSIGNED, { column: 'pr', direction: 'descending' }))).toEqual([
+    expect(numbers(sortedAuthoredPRs(AUTHORED, { column: 'pr', direction: 'descending' }))).toEqual([
       [null, [9, 5, 3]],
       ['Feature A', [7, 2]],
     ])
-    expect(numbers(sortedAssignedPRs(ASSIGNED, { column: 'pr', direction: 'ascending' }))).toEqual([
+    expect(numbers(sortedAuthoredPRs(AUTHORED, { column: 'pr', direction: 'ascending' }))).toEqual([
       [null, [3, 5, 9]],
       ['Feature A', [2, 7]],
     ])
   })
 
   it("by Updated, order each group's PRs most recently updated first, or last, groups in place", () => {
-    expect(numbers(sortedAssignedPRs(ASSIGNED, { column: 'updated', direction: 'descending' }))).toEqual([
+    expect(numbers(sortedAuthoredPRs(AUTHORED, { column: 'updated', direction: 'descending' }))).toEqual([
       [null, [3, 9, 5]],
       ['Feature A', [7, 2]],
     ])
-    expect(numbers(sortedAssignedPRs(ASSIGNED, { column: 'updated', direction: 'ascending' }))).toEqual([
+    expect(numbers(sortedAuthoredPRs(AUTHORED, { column: 'updated', direction: 'ascending' }))).toEqual([
       [null, [5, 9, 3]],
       ['Feature A', [2, 7]],
     ])
   })
 
   it('by Updated, keep PRs updated at the same time in the default order', () => {
-    const tied: AssignedPRGroup[] = [
+    const tied: AuthoredPRGroup[] = [
       {
         feature: 'Feature A',
-        prs: [assigned(4, '2026-11-01T00:00:00Z'), assigned(8, '2026-11-02T00:00:00Z'), assigned(6, '2026-11-01T00:00:00Z')],
+        prs: [authored(4, '2026-11-01T00:00:00Z'), authored(8, '2026-11-02T00:00:00Z'), authored(6, '2026-11-01T00:00:00Z')],
       },
     ]
 
-    expect(numbers(sortedAssignedPRs(tied, { column: 'updated', direction: 'descending' }))).toEqual([
+    expect(numbers(sortedAuthoredPRs(tied, { column: 'updated', direction: 'descending' }))).toEqual([
       ['Feature A', [8, 4, 6]],
     ])
-    expect(numbers(sortedAssignedPRs(tied, { column: 'updated', direction: 'ascending' }))).toEqual([
+    expect(numbers(sortedAuthoredPRs(tied, { column: 'updated', direction: 'ascending' }))).toEqual([
       ['Feature A', [4, 6, 8]],
     ])
   })

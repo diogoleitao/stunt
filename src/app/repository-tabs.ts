@@ -16,19 +16,19 @@ export type RepositoryTabRow = {
 type Counts = RepositoryModel['counts']
 
 const TABS: { tab: RepositoryTab; label: string; count: keyof Counts }[] = [
-  { tab: 'assigned-prs', label: 'Assigned PRs', count: 'assignedPRs' },
+  { tab: 'authored-prs', label: 'Authored PRs', count: 'authoredPRs' },
   { tab: 'review-inbox', label: 'Review inbox', count: 'reviewInbox' },
 ]
 
 // The tab a repository page's URL asks for: a single tab parameter of
 // review-inbox in `searchParams` asks for Review inbox, and anything else, or
-// none, asks for Assigned PRs.
+// none, asks for Authored PRs.
 export function urlTab (searchParams: URLSearchParams): RepositoryTab {
   const tabParams = searchParams.getAll(TAB_PARAM)
-  return tabParams.length === 1 && tabParams[0] === 'review-inbox' ? 'review-inbox' : 'assigned-prs'
+  return tabParams.length === 1 && tabParams[0] === 'review-inbox' ? 'review-inbox' : 'authored-prs'
 }
 
-// A repository page's tabs, Assigned PRs then Review inbox, selecting the tab
+// A repository page's tabs, Authored PRs then Review inbox, selecting the tab
 // the URL asks for, unless that tab has no PRs and the other has some: then
 // the other is selected. A tab with no PRs is disabled.
 export function repositoryTabs ({
