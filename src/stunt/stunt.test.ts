@@ -86,7 +86,9 @@ const THREAD_START: ReviewContent = { body: '', comments: { totalCount: 1, nodes
 // nothing reported on it, unless a test gives it its own.
 function withUnrecordedFields (data: Record<string, unknown>) {
   const prs = Object.entries(data).flatMap(([key, value]) => {
-    if (key === 'authored' || key === 'inbox') return (value as { nodes: object[] } | undefined)?.nodes ?? []
+    if (key === 'authored' || key === 'inbox') {
+      return (value as { nodes: (object | null)[] } | undefined)?.nodes.filter((pr) => pr !== null) ?? []
+    }
     return []
   })
   for (const pr of prs) {
@@ -607,6 +609,37 @@ describe('a check', () => {
     await app.check()
 
     expect(await app.pageModel()).toEqual(await modelOf(checkResponse(withoutPRs(10412, 136))))
+  })
+
+  // GitHub answers null for a PR the token may not read, such as one in an
+  // organization enforcing SAML the token is not authorized for, with an
+  // error on its place in the search.
+  it.each([
+    ['authored', 136],
+    ['inbox', 365],
+  ] as const)('leaves out a PR in the %s search the token may not read, and keeps every other PR', async (key, number) => {
+    type Searches = { data: Record<typeof key, { nodes: ({ number: number } | null)[] }> }
+    const response = structuredClone(checkResponse(authoredFull, inboxFull)) as Searches
+    const readable = structuredClone(response)
+    const index = response.data[key].nodes.findIndex((node) => node?.number === number)
+    readable.data[key].nodes.splice(index, 1)
+    response.data[key].nodes[index] = null
+    const errors = [
+      { type: 'FORBIDDEN', path: [key, 'nodes', index], message: 'Resource protected by organization SAML enforcement.' },
+    ]
+
+    expect(await modelOf({ ...response, errors })).toEqual(await modelOf(readable))
+  })
+
+  it.each([
+    ['a whole search', ['authored']],
+    ['no path', undefined],
+  ])('fails on a FORBIDDEN error on %s', async (_, path) => {
+    const errors = [{ type: 'FORBIDDEN', path, message: 'Resource not accessible' }]
+
+    await expect(stunt(fakeGitHub([{ ...checkResponse(authoredFull), errors }])).check()).rejects.toThrow(
+      'GitHub GraphQL query failed: Resource not accessible'
+    )
   })
 
   it('keeps what the last check saw across restarts', async () => {

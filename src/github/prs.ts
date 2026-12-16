@@ -198,9 +198,10 @@ type InboxNode = PRNode & {
   readyEvents: { nodes: { createdAt: string }[] };
 }
 
+// A search's page. A PR the token may not read is null.
 type SearchPage<Node> = {
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
-  nodes: Node[];
+  nodes: (Node | null)[];
 }
 
 type CheckData = {
@@ -215,8 +216,26 @@ function isCIStatusForbidden (error: GraphQLError): boolean {
   return error.type === 'FORBIDDEN' && error.path?.includes('commits') === true
 }
 
+// Whether GitHub refused to let the token read one PR a search found, such as
+// one in an organization enforcing SAML the token is not authorized for.
+function isSearchedPRForbidden (error: GraphQLError): boolean {
+  const path = error.path ?? []
+  return (
+    error.type === 'FORBIDDEN' &&
+    path.length === 3 &&
+    (path[0] === 'authored' || path[0] === 'inbox') &&
+    path[1] === 'nodes' &&
+    typeof path[2] === 'number'
+  )
+}
+
+// The errors a check leaves out: what it reads of a PR is null in their place.
+function isIgnored (error: GraphQLError): boolean {
+  return isCIStatusForbidden(error) || isSearchedPRForbidden(error)
+}
+
 function decode (body: unknown): CheckData {
-  const data = dataOf<CheckData>(body, isCIStatusForbidden)
+  const data = dataOf<CheckData>(body, isIgnored)
   if (data?.viewer === undefined) throw new Error('GitHub GraphQL response has no viewer')
   return data
 }
@@ -227,7 +246,7 @@ type Paging = { more: boolean; after: string | null }
 
 function follow<Node> (paging: Paging, page: SearchPage<Node> | undefined, into: Node[]): void {
   if (page === undefined) throw new Error('GitHub GraphQL response has no search results')
-  into.push(...page.nodes)
+  into.push(...page.nodes.filter((node) => node !== null))
   paging.more = page.pageInfo.hasNextPage
   paging.after = page.pageInfo.endCursor
 }
