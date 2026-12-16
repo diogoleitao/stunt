@@ -1973,6 +1973,10 @@ function groupsOf (model: Awaited<ReturnType<typeof modelOf>>, repository: strin
   return model.repositories.find((candidate) => candidate.name === repository)?.authoredPRs
 }
 
+// The Local Markdown Features, as a group holds them: with no issue.
+const CART_PENDING_CHANGES = { name: 'Cart pending changes', issue: null }
+const OCI_BRAINTREE = { name: 'Oci braintree', issue: null }
+
 describe('Feature grouping in a Local Markdown repository', () => {
   const LOCAL_MARKDOWN = '# Issue tracker: Local Markdown\n\nIssues and specs for this repo live as markdown files in `.scratch/`.\n'
 
@@ -2000,7 +2004,7 @@ describe('Feature grouping in a Local Markdown repository', () => {
 
     expect(groupsOf(await app.pageModel(), 'owner-2/repo-4')).toEqual([
       { feature: null, prs: rows('owner-2/repo-4', 28, 27) },
-      { feature: 'Cart pending changes', prs: rows('owner-2/repo-4', 25) },
+      { feature: CART_PENDING_CHANGES, prs: rows('owner-2/repo-4', 25) },
     ])
   })
 
@@ -2024,7 +2028,7 @@ describe('Feature grouping in a Local Markdown repository', () => {
 
     expect(groupsOf(await app.pageModel(), 'owner-2/repo-4')).toEqual([
       { feature: null, prs: rows('owner-2/repo-4', 28, 27) },
-      { feature: 'Cart pending changes', prs: rows('owner-2/repo-4', 25) },
+      { feature: CART_PENDING_CHANGES, prs: rows('owner-2/repo-4', 25) },
     ])
   })
 
@@ -2040,8 +2044,8 @@ describe('Feature grouping in a Local Markdown repository', () => {
     await app.check()
 
     expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
-      { feature: 'Cart pending changes', prs: rows('owner-1/repo-2', 9968, 10412) },
-      { feature: 'Oci braintree', prs: rows('owner-1/repo-2', 10420) },
+      { feature: CART_PENDING_CHANGES, prs: rows('owner-1/repo-2', 9968, 10412) },
+      { feature: OCI_BRAINTREE, prs: rows('owner-1/repo-2', 10420) },
     ])
   })
 
@@ -2055,7 +2059,7 @@ describe('Feature grouping in a Local Markdown repository', () => {
 
     expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
       { feature: null, prs: rows('owner-1/repo-2', 10412, 9968) },
-      { feature: 'Cart pending changes', prs: rows('owner-1/repo-2', 10420) },
+      { feature: CART_PENDING_CHANGES, prs: rows('owner-1/repo-2', 10420) },
     ])
   })
 
@@ -2071,7 +2075,7 @@ describe('Feature grouping in a Local Markdown repository', () => {
 
     expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
       { feature: null, prs: rows('owner-1/repo-2', 10420) },
-      { feature: 'Cart pending changes', prs: rows('owner-1/repo-2', 9968, 10412) },
+      { feature: CART_PENDING_CHANGES, prs: rows('owner-1/repo-2', 9968, 10412) },
     ])
   })
 
@@ -2089,7 +2093,7 @@ describe('Feature grouping in a Local Markdown repository', () => {
     expect(inbox.map((pr) => pr.number)).toContain(10419)
     expect(groupsOf(model, 'owner-1/repo-2')).toEqual([
       { feature: null, prs: rows('owner-1/repo-2', 10412, 9968) },
-      { feature: 'Cart pending changes', prs: rows('owner-1/repo-2', 10420) },
+      { feature: CART_PENDING_CHANGES, prs: rows('owner-1/repo-2', 10420) },
     ])
   })
 
@@ -2126,7 +2130,7 @@ describe('Feature grouping in a Local Markdown repository without a clone', () =
     // Ticket.
     expect(groupsOf(await app.pageModel(), 'owner-2/repo-4')).toEqual([
       { feature: null, prs: rows('owner-2/repo-4', 28) },
-      { feature: 'Cart pending changes', prs: rows('owner-2/repo-4', 25, 27) },
+      { feature: CART_PENDING_CHANGES, prs: rows('owner-2/repo-4', 25, 27) },
     ])
   })
 
@@ -2147,8 +2151,8 @@ describe('Feature grouping in a Local Markdown repository without a clone', () =
     await app.check()
 
     expect(groupsOf(await app.pageModel(), 'owner-2/repo-4')).toEqual([
-      { feature: 'Cart pending changes', prs: rows('owner-2/repo-4', 25, 27) },
-      { feature: 'Oci braintree', prs: rows('owner-2/repo-4', 28) },
+      { feature: CART_PENDING_CHANGES, prs: rows('owner-2/repo-4', 25, 27) },
+      { feature: OCI_BRAINTREE, prs: rows('owner-2/repo-4', 28) },
     ])
   })
 
@@ -2187,11 +2191,11 @@ describe('Feature grouping in a Local Markdown repository without a clone', () =
     const model = await app.pageModel()
     expect(groupsOf(model, 'owner-1/repo-2')).toEqual([
       { feature: null, prs: rows('owner-1/repo-2', 10412, 9968) },
-      { feature: 'Oci braintree', prs: rows('owner-1/repo-2', 10420) },
+      { feature: OCI_BRAINTREE, prs: rows('owner-1/repo-2', 10420) },
     ])
     expect(groupsOf(model, 'owner-2/repo-4')).toEqual([
       { feature: null, prs: rows('owner-2/repo-4', 28) },
-      { feature: 'Cart pending changes', prs: rows('owner-2/repo-4', 25, 27) },
+      { feature: CART_PENDING_CHANGES, prs: rows('owner-2/repo-4', 25, 27) },
     ])
     expect(github.scratchCalls).toHaveLength(1)
     const { variables } = github.scratchCalls[0]
@@ -2241,6 +2245,15 @@ describe('Feature grouping in a GitHub repository', () => {
   // owner-1/repo-2 has no clone and declares GitHub on its default branch.
   const GITHUB_TRACKER = { 'owner-1/repo-2': DECLARED }
 
+  // The Feature named `name` at issue `number` of owner-1/repo-2, as a group
+  // holds it.
+  function featureAt (number: number, name: string) {
+    return { name, issue: { url: `https://github.com/owner-1/repo-2/issues/${number}`, number } }
+  }
+
+  // The recorded Feature #1.
+  const FEATURE_1 = featureAt(1, 'Feature 1')
+
   // Gives a recorded PR `body`.
   function withBody (body: string) {
     return (pr: object) => Object.assign(pr, { body })
@@ -2256,7 +2269,27 @@ describe('Feature grouping in a GitHub repository', () => {
 
     expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
       { feature: null, prs: rows('owner-1/repo-2', 10412, 9968) },
-      { feature: 'Feature 1', prs: rows('owner-1/repo-2', 10420) },
+      { feature: FEATURE_1, prs: rows('owner-1/repo-2', 10420) },
+    ])
+  })
+
+  it("holds a Feature's issue in the repository it is in, when that is not its PRs' repository", async () => {
+    const response = withPR(10420, withBody('Closes #12'))
+    const parent = { ...PARENTED.parent, url: 'https://github.com/owner-2/repo-4/issues/7' }
+    const app = stunt(
+      fakeGitHub([checkResponse(response)], GITHUB_TRACKER, {
+        'owner-1/repo-2#12': { ...PARENTED, parent } as Ticket,
+      })
+    )
+
+    await app.check()
+
+    expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
+      { feature: null, prs: rows('owner-1/repo-2', 10412, 9968) },
+      {
+        feature: { name: 'Feature 1', issue: { url: 'https://github.com/owner-2/repo-4/issues/7', number: 7 } },
+        prs: rows('owner-1/repo-2', 10420),
+      },
     ])
   })
 
@@ -2270,7 +2303,7 @@ describe('Feature grouping in a GitHub repository', () => {
 
     expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
       { feature: null, prs: rows('owner-1/repo-2', 10420, 10412) },
-      { feature: 'Feature 1', prs: rows('owner-1/repo-2', 9968) },
+      { feature: FEATURE_1, prs: rows('owner-1/repo-2', 9968) },
     ])
   })
 
@@ -2292,7 +2325,7 @@ describe('Feature grouping in a GitHub repository', () => {
     await app.check()
 
     expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
-      { feature: 'Feature 1', prs: rows('owner-1/repo-2', 9968, 10420, 10412) },
+      { feature: FEATURE_1, prs: rows('owner-1/repo-2', 9968, 10420, 10412) },
     ])
   })
 
@@ -2314,7 +2347,7 @@ describe('Feature grouping in a GitHub repository', () => {
     await app.check()
 
     expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
-      { feature: 'Feature 1', prs: rows('owner-1/repo-2', 9968, 10420, 10412) },
+      { feature: FEATURE_1, prs: rows('owner-1/repo-2', 9968, 10420, 10412) },
     ])
   })
 
@@ -2343,9 +2376,9 @@ describe('Feature grouping in a GitHub repository', () => {
     await app.check()
 
     expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
-      { feature: 'Feature 2', prs: rows('owner-1/repo-2', 10420) },
-      { feature: 'feature 2', prs: rows('owner-1/repo-2', 10412) },
-      { feature: 'Feature 10', prs: rows('owner-1/repo-2', 9968) },
+      { feature: featureAt(15, 'Feature 2'), prs: rows('owner-1/repo-2', 10420) },
+      { feature: featureAt(1, 'feature 2'), prs: rows('owner-1/repo-2', 10412) },
+      { feature: featureAt(16, 'Feature 10'), prs: rows('owner-1/repo-2', 9968) },
     ])
   })
 
@@ -2370,8 +2403,8 @@ describe('Feature grouping in a GitHub repository', () => {
     const model = await app.pageModel()
     expect(model.repositories.find((repository) => repository.name === 'owner-1/repo-2')?.reviewInbox).toEqual([
       { feature: null, prs: [row(10255)] },
-      { feature: 'Feature 1', prs: [row(10419), row(10306)] },
-      { feature: 'Feature 2', prs: [row(10404)] },
+      { feature: FEATURE_1, prs: [row(10419), row(10306)] },
+      { feature: featureAt(20, 'Feature 2'), prs: [row(10404)] },
     ])
   })
 
@@ -2423,7 +2456,7 @@ describe('Feature grouping in a GitHub repository', () => {
 
     expect(groupsOf(await app.pageModel(), 'owner-1/repo-2')).toEqual([
       { feature: null, prs: rows('owner-1/repo-2', 10420) },
-      { feature: 'Feature 1', prs: rows('owner-1/repo-2', 9968, 10412) },
+      { feature: FEATURE_1, prs: rows('owner-1/repo-2', 9968, 10412) },
     ])
   })
 
