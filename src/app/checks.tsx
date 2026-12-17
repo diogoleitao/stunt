@@ -42,14 +42,16 @@ export function Checks ({ children }: { children: ReactNode }) {
   const [failures, setFailures] = useState<Readonly<Record<string, string>>>({})
 
   // A check of every repository covers every key; a Repository check only its
-  // own, matched ignoring case as GitHub's names do.
-  useCheckStream(({ repository }) =>
+  // own, matched ignoring case as GitHub's names do; a PR check none, as it
+  // looks at one PR alone.
+  useCheckStream(({ repository, number }) => {
+    if (number !== undefined) return
     setFailures((current) =>
       repository === undefined
         ? {}
         : Object.fromEntries(Object.entries(current).filter(([key]) => key.toLowerCase() !== repository.toLowerCase()))
     )
-  )
+  })
 
   // Never rejects: a failure is kept in `failures`.
   async function check (repository?: string) {

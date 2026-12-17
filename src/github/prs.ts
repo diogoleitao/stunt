@@ -76,27 +76,9 @@ export type PRRef = { repository: string; number: number }
 const AUTHORED_SEARCH = 'is:pr is:open author:@me'
 const INBOX_SEARCH = 'is:pr is:open user-review-requested:@me'
 
-// One check: the viewer and both searches. The search index lags behind
-// merges, closes, and withdrawn requests, so each PR's own state and pending
-// requests are fetched too. A page that overflows is followed by querying
-// only its own search.
-const CHECK_QUERY = `query Check($first: Int!, $authored: Boolean!, $authoredSearch: String!, $authoredAfter: String, $inbox: Boolean!, $inboxSearch: String!, $inboxAfter: String) {
-  viewer { login }
-  authored: search(query: $authoredSearch, type: ISSUE, first: $first, after: $authoredAfter) @include(if: $authored) {
-    pageInfo { hasNextPage endCursor }
-    nodes {
-      ... on PullRequest { ...PR }
-    }
-  }
-  inbox: search(query: $inboxSearch, type: ISSUE, first: $first, after: $inboxAfter) @include(if: $inbox) {
-    pageInfo { hasNextPage endCursor }
-    nodes {
-      ... on PullRequest { ...InboxPR }
-    }
-  }
-}
-
-fragment InboxPR on PullRequest {
+// What is read of a PR: `PR` for an Authored PR, and `InboxPR`, which adds its
+// Review request events, for a Review inbox PR.
+const PR_FRAGMENTS = `fragment InboxPR on PullRequest {
   ...PR
   timelineItems(last: 100, itemTypes: [REVIEW_REQUESTED_EVENT]) {
     nodes {
@@ -160,6 +142,38 @@ fragment PR on PullRequest {
     }
   }
 }`
+
+// One check: the viewer and both searches. The search index lags behind
+// merges, closes, and withdrawn requests, so each PR's own state and pending
+// requests are fetched too. A page that overflows is followed by querying
+// only its own search.
+const CHECK_QUERY = `query Check($first: Int!, $authored: Boolean!, $authoredSearch: String!, $authoredAfter: String, $inbox: Boolean!, $inboxSearch: String!, $inboxAfter: String) {
+  viewer { login }
+  authored: search(query: $authoredSearch, type: ISSUE, first: $first, after: $authoredAfter) @include(if: $authored) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest { ...PR }
+    }
+  }
+  inbox: search(query: $inboxSearch, type: ISSUE, first: $first, after: $inboxAfter) @include(if: $inbox) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest { ...InboxPR }
+    }
+  }
+}
+
+${PR_FRAGMENTS}`
+
+// One PR check: the viewer and the PR.
+const PR_QUERY = `query PR($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { ...InboxPR }
+  }
+}
+
+${PR_FRAGMENTS}`
 
 type RequestedReviewer =
   | { __typename: 'User' | 'Bot' | 'Mannequin'; login: string }
@@ -231,6 +245,11 @@ type CheckData = {
   inbox?: SearchPage<InboxNode>;
 }
 
+type PRData = {
+  viewer: { login: string };
+  repository: { pullRequest: InboxNode | null } | null;
+}
+
 // Whether GitHub refused to let the token read a PR's latest commit or the CI
 // results on it, which are read only for its CI status.
 function isCIStatusForbidden (error: GraphQLError): boolean {
@@ -251,12 +270,13 @@ function isSearchedPRForbidden (error: GraphQLError): boolean {
 }
 
 // Whether GitHub refused to let the token read one reviewer a review is
-// requested from on a PR a search found, such as a team it may not read.
+// requested from on a PR a search found or a PR check asked for, such as a
+// team it may not read.
 function isRequestedReviewerForbidden (error: GraphQLError): boolean {
   const path = error.path ?? []
   return (
     error.type === 'FORBIDDEN' &&
-    (path[0] === 'authored' || path[0] === 'inbox') &&
+    (path[0] === 'authored' || path[0] === 'inbox' || path[0] === 'repository') &&
     path.at(-1) === 'requestedReviewer'
   )
 }
@@ -265,6 +285,12 @@ function isRequestedReviewerForbidden (error: GraphQLError): boolean {
 // repository, which is read only to tell whether the PR is from it.
 function isDefaultBranchForbidden (error: GraphQLError): boolean {
   return error.type === 'FORBIDDEN' && error.path?.includes('defaultBranchRef') === true
+}
+
+// Whether GitHub does not find the PR of a PR check, or its repository, or the
+// viewer can no longer see it.
+function isPRNotFound (error: GraphQLError): boolean {
+  return error.type === 'NOT_FOUND' && error.path?.[0] === 'repository'
 }
 
 // The errors a check leaves out: the PR, or the part of it GitHub refused, is
@@ -278,10 +304,30 @@ function isIgnored (error: GraphQLError): boolean {
   )
 }
 
+// The errors a PR check leaves out, the same way. A PR the token may not read
+// fails it, so what the last check saw of the PR stays.
+function isIgnoredInPR (error: GraphQLError): boolean {
+  return (
+    isCIStatusForbidden(error) ||
+    isRequestedReviewerForbidden(error) ||
+    isDefaultBranchForbidden(error) ||
+    isPRNotFound(error)
+  )
+}
+
+// A response's data with the viewer, failing on any error but those `ignored`.
+function viewerDataOf<Data extends { viewer: { login: string } }> (
+  body: unknown,
+  ignored: (error: GraphQLError) => boolean
+): Data {
+  const data = dataOf<Data>(body, ignored)
+  if (data?.viewer === undefined) throw new Error('GitHub GraphQL response has no viewer')
+  return data
+}
+
 // A check query's data, and the errors on the PRs its searches skipped.
 function decode (body: unknown): { data: CheckData; skipped: GraphQLError[] } {
-  const data = dataOf<CheckData>(body, isIgnored)
-  if (data?.viewer === undefined) throw new Error('GitHub GraphQL response has no viewer')
+  const data = viewerDataOf<CheckData>(body, isIgnored)
   const { errors = [] } = body as { errors?: GraphQLError[] }
   return { data, skipped: errors.filter(isSearchedPRForbidden) }
 }
@@ -419,6 +465,32 @@ export function isRepositoryName (name: string): boolean {
   return REPOSITORY_NAME.test(name)
 }
 
+function isOpen (node: PRNode): boolean {
+  return node.state === 'OPEN'
+}
+
+// What a PR check sees, and the viewer's login: the PR among the Authored
+// PRs, in the Review inbox, or in neither, as when it is merged, closed, or
+// not found.
+export async function fetchPR (
+  github: GitHubClient,
+  { repository, number }: PRRef
+): Promise<{ viewer: string; prs: CheckedPRs }> {
+  const [owner, name] = repository.split('/')
+  const data = viewerDataOf<PRData>(await github.graphql(PR_QUERY, { owner, name, number }), isIgnoredInPR)
+  const viewer = data.viewer.login
+  const node = data.repository?.pullRequest ?? null
+  if (node === null || !isOpen(node)) return { viewer, prs: { authoredPRs: [], reviewInbox: [] } }
+  const inboxPR = reviewInboxPR(node, viewer)
+  return {
+    viewer,
+    prs: {
+      authoredPRs: login(node.author) === viewer ? [authoredPR(node)] : [],
+      reviewInbox: inboxPR === undefined ? [] : [inboxPR],
+    },
+  }
+}
+
 // What a check sees, of `repository` alone when given, the viewer's login,
 // and whether the Review inbox search skipped a PR the token may not read.
 // Skipped PRs are warned about once, with GitHub's reasons.
@@ -460,14 +532,13 @@ export async function fetchPRs (
     const count = skipped.length === 1 ? '1 PR' : `${skipped.length} PRs`
     console.warn(`stunt: left out ${count} the token may not read: ${reasons}`)
   }
-  const open = (node: PRNode) => node.state === 'OPEN'
   return {
     viewer,
     inboxSkipped: skipped.some((error) => error.path?.[0] === 'inbox'),
     prs: {
-      authoredPRs: authored.filter(open).map(authoredPR),
+      authoredPRs: authored.filter(isOpen).map(authoredPR),
       reviewInbox: inbox
-        .filter(open)
+        .filter(isOpen)
         .map((node) => reviewInboxPR(node, viewer))
         .filter((pr) => pr !== undefined),
     },

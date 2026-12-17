@@ -2,6 +2,7 @@ import { homedir } from 'node:os'
 import { defaultConfigPath } from '../config/config.ts'
 import { defaultDataDir } from '../data/store.ts'
 import { ghClient } from '../github/client.ts'
+import { ghCLI } from '../github/gh.ts'
 import type { Notification } from '../stunt/notifications.ts'
 import { openStunt, type Schedule } from '../stunt/stunt.ts'
 
@@ -12,6 +13,7 @@ export function appStunt () {
   const home = homedir()
   return openStunt({
     github: ghClient(),
+    gh: ghCLI(),
     dataDir: defaultDataDir(home),
     configPath: defaultConfigPath(home),
     home,
@@ -20,9 +22,11 @@ export function appStunt () {
 }
 
 // One stored check, for the tabs open when it ran: when it was sent to them,
-// the Notifications it made, each with an id of its own, and the repository a
-// Repository check covered, unset for a check of every repository.
-export type LiveUpdate = { sentAt: string; notifications: Notification[]; repository?: string }
+// the Notifications it made, each with an id of its own, the repository a
+// Repository check or PR check covered, unset for a check of every
+// repository, and the number of the PR a PR check covered, unset for the
+// others.
+export type LiveUpdate = { sentAt: string; notifications: Notification[]; repository?: string; number?: number }
 
 type Listener = (update: LiveUpdate) => void
 
@@ -43,10 +47,13 @@ export function listenToChecks (listener: Listener): () => void {
 // module again without starting a second schedule.
 export async function startChecking (): Promise<void> {
   if (running.stuntSchedule !== undefined) return
-  running.stuntSchedule = await appStunt().start((notifications, repository) => {
-    const update: LiveUpdate = { sentAt: new Date().toISOString(), notifications, repository }
+  running.stuntSchedule = await appStunt().start((notifications, repository, number) => {
+    const update: LiveUpdate = { sentAt: new Date().toISOString(), notifications, repository, number }
     for (const listener of listeners) listener(update)
   })
+  // `stunt stop` signals the gh processes listening to PRs too. Stopped here,
+  // they are not started again while Next.js waits for open tabs to close.
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, running.stuntSchedule.stop)
 }
 
 // Checks at once, joining the check running if there is one, and times the

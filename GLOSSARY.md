@@ -67,3 +67,7 @@ _Avoid_: Sync, refresh, poll, full check
 **Repository check**:
 A Check of a single repository, run when you ask for it from that repository's page. It leaves every other repository as the last Check saw it.
 _Avoid_: Repo sync, sync per repo, partial check
+
+**PR check**:
+A Check of a single PR, run when GitHub reports a review submitted on it or a change of its state. It leaves every other PR as the last Check saw it.
+_Avoid_: PR refresh, PR sync

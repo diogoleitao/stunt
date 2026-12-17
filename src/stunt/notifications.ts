@@ -1,4 +1,4 @@
-import type { AuthoredPR, Review, ReviewInboxPR } from '../github/prs.ts'
+import type { AuthoredPR, PRRef, Review, ReviewInboxPR } from '../github/prs.ts'
 import { requestTime } from './request-time.ts'
 
 // The desktop announcement of one new Review request, or of one review
@@ -30,9 +30,10 @@ export function reviewRequestId (pr: ReviewInboxPR): string {
   return `${pr.repository}#${pr.number} ${pr.request?.requestedAt ?? 'unknown'}`
 }
 
-// The repository of the Review request with id `id`.
-export function reviewRequestRepository (id: string): string {
-  return id.slice(0, id.indexOf('#'))
+// The PR of the Review request with id `id`.
+export function reviewRequestPR (id: string): PRRef {
+  const [repository, numberAndTime] = id.split('#')
+  return { repository, number: Number.parseInt(numberAndTime, 10) }
 }
 
 // How a Notification names a review's state.
