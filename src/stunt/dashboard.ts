@@ -50,7 +50,12 @@ export type Dashboard = {
 
 // An Authored PR's row, with what only the dashboard shows of it, and without
 // its place in a stack, which the dashboard does not show.
-export type DashboardAuthoredPR = Omit<AuthoredPRRow, 'depth'> & { repository: string; mergeConflict: boolean }
+export type DashboardAuthoredPR = Omit<AuthoredPRRow, 'depth'> & {
+  repository: string;
+  mergeConflict: boolean;
+  // Whether a review is also requested from someone the token may not read.
+  unreadableRequest: boolean;
+}
 
 // A PR with its repository and the column it is in.
 type Placed = { repository: string; column: keyof Dashboard; pr: DashboardPR }
@@ -77,7 +82,8 @@ function placedAuthoredPR (pr: DashboardAuthoredPR): Placed {
     pr.reviewers.filter((reviewer) => reviewer.state === state).map(({ reviewer }) => reviewer)
   const changesRequested = reviewersWho('changes requested')
   const comments = reviewersWho('commented')
-  const pending = reviewersWho('pending')
+  const named = reviewersWho('pending')
+  const pending = named.length === 0 && pr.unreadableRequest ? ['a reviewer'] : named
   const approved = pr.reviewStatus === 'approved'
 
   const needsChanges = pr.mergeConflict || changesRequested.length > 0

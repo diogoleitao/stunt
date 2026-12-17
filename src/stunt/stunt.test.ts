@@ -1770,13 +1770,27 @@ function cardsOf (model: Model, pr: string) {
 type Standing = {
   reviews?: Record<string, string>;
   pending?: string[];
+  // Whether a review is also requested from someone the token may not read,
+  // such as a team, which GitHub answers with no reviewer and no error.
+  unreadable?: boolean;
   ci?: string;
   mergeable?: string;
   decision?: string;
 }
 
 // Authored PR #136 of owner-1/repo-1 alone, as `standing` says.
-function authoredStanding ({ reviews = {}, pending = [], ci, mergeable = 'MERGEABLE', decision }: Standing) {
+function authoredStanding ({
+  reviews = {},
+  pending = [],
+  unreadable = false,
+  ci,
+  mergeable = 'MERGEABLE',
+  decision,
+}: Standing) {
+  const requestedReviewers = [
+    ...(unreadable ? [null] : []),
+    ...pending.map((login) => ({ __typename: 'User', login })),
+  ]
   const response = withPR(136, (pr) => {
     Object.assign(pr, {
       mergeable,
@@ -1784,7 +1798,7 @@ function authoredStanding ({ reviews = {}, pending = [], ci, mergeable = 'MERGEA
       reviews: {
         nodes: Object.entries(reviews).map(([login, state], i) => review(login, state, `2026-10-2${i}T10:00:00Z`)),
       },
-      reviewRequests: { nodes: pending.map((login) => ({ requestedReviewer: { __typename: 'User', login } })) },
+      reviewRequests: { nodes: requestedReviewers.map((requestedReviewer) => ({ requestedReviewer })) },
       ...latestCommit(ci === undefined ? null : { state: ci }),
     })
   })
@@ -1819,6 +1833,14 @@ describe('an Authored PR on the dashboard', () => {
     ["an approval GitHub's decision does not count, and no one pending", { reviews: { 'user-2': 'APPROVED' }, decision: 'REVIEW_REQUIRED' }, 'needsAttention', ['No one requested']],
     // Not approved, with someone to wait for and no feedback.
     ['only people pending', { pending: ['user-2', 'user-4'] }, 'waitingOnOthers', ['Waiting on user-2, user-4']],
+    // Someone the token may not read is pending too, and is named only when no
+    // one else is.
+    ['only someone unreadable pending', { unreadable: true }, 'waitingOnOthers', ['Waiting on a reviewer']],
+    ['someone unreadable and someone else pending', { unreadable: true, pending: ['user-2'] }, 'waitingOnOthers', ['Waiting on user-2']],
+    ['an approval and someone unreadable pending', { unreadable: true, reviews: { 'user-2': 'APPROVED' } }, 'toMerge', ['Approved by user-2', 'Still waiting on a reviewer']],
+    ['failing CI and someone unreadable pending', { unreadable: true, ci: 'FAILURE' }, 'needsAttention', ['Waiting on a reviewer']],
+    ['a merge conflict and someone unreadable pending', { unreadable: true, mergeable: 'CONFLICTING' }, 'needsAttention', ['Merge conflict']],
+    ['a comment and someone unreadable pending', { unreadable: true, reviews: { 'user-4': 'COMMENTED' } }, 'needsAttention', ['Comment by user-4']],
     ['passing CI and someone pending', { ci: 'SUCCESS', pending: ['user-2'] }, 'waitingOnOthers', ['Waiting on user-2']],
     ['pending CI and someone pending', { ci: 'PENDING', pending: ['user-2'] }, 'waitingOnOthers', ['Waiting on user-2']],
     // Several badges at once, the latest reviewer named first.
@@ -1903,6 +1925,20 @@ describe('an Authored PR on the dashboard', () => {
     }
 
     expect(seen).toEqual([CONFLICT, NO_CONFLICT, NO_CONFLICT, CONFLICT])
+  })
+
+  it('moves to Waiting on others once a PR check finds a review requested from someone the token may not read', async () => {
+    const github = fakeGitHub([authoredStanding({})])
+    const app = stunt(github)
+    await app.check()
+    const { authored } = authoredStanding({ unreadable: true }).data as unknown as { authored: { nodes: object[] } }
+    github.prs['owner-1/repo-1#136'] = asked(authored.nodes[0])
+
+    await app.checkPR({ repository: 'owner-1/repo-1', number: 136 })
+
+    expect(cardsOf(await app.pageModel(), 'owner-1/repo-1#136')).toEqual([
+      { column: 'waitingOnOthers', badges: ['Waiting on a reviewer'] },
+    ])
   })
 })
 
@@ -2235,7 +2271,9 @@ async function expectSavedWithAuthoredPRs () {
 describe('a state saved before Reviewed PRs and merge conflicts were read', () => {
   async function savedWithoutThem () {
     const { reviewedPRs: _reviewedPRs, authoredPRs, ...saved } = await savedState()
-    const prs = (authoredPRs as { mergeConflict: unknown }[]).map(({ mergeConflict: _mergeConflict, ...pr }) => pr)
+    const prs = (authoredPRs as { mergeConflict: unknown; unreadableRequest: unknown }[]).map(
+      ({ mergeConflict: _mergeConflict, unreadableRequest: _unreadableRequest, ...pr }) => pr
+    )
     await writeFile(path.join(dir, 'data', 'state.json'), JSON.stringify({ ...saved, authoredPRs: prs }))
   }
 

@@ -56,12 +56,12 @@ export function openStore (dataDir: string) {
     if (text === undefined) return EMPTY
     // A state saved before the Review inbox, Reviewed PRs, announced Review
     // requests, Issue trackers, or Feature links existed has none, and its
-    // Authored PRs have no CI status or merge conflict if saved before those
-    // were read. One saved before announced reviews existed has no record of
-    // them, left unset. One saved while Tasks existed holds Tasks and a
-    // Baseline, which are left out. One saved while Assigned PRs existed holds
-    // its PRs as Assigned PRs, each with Pending review, which is left out. One
-    // saved before branches were read has PRs with none.
+    // Authored PRs have no CI status, merge conflict, or unreadable request if
+    // saved before those were read. One saved before announced reviews existed
+    // has no record of them, left unset. One saved while Tasks existed holds
+    // Tasks and a Baseline, which are left out. One saved while Assigned PRs
+    // existed holds its PRs as Assigned PRs, each with Pending review, which is
+    // left out. One saved before branches were read has PRs with none.
     const {
       tasks: _tasks,
       baseline: _baseline,
@@ -80,6 +80,7 @@ export function openStore (dataDir: string) {
         ...pr,
         ciStatus: pr.ciStatus ?? null,
         mergeConflict: pr.mergeConflict ?? null,
+        unreadableRequest: pr.unreadableRequest ?? false,
         branches: pr.branches ?? null,
       })),
       reviewInbox: state.reviewInbox.map((pr) => ({ ...pr, branches: pr.branches ?? null })),

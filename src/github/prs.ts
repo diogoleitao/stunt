@@ -15,6 +15,9 @@ export type AuthoredPR = {
   reviews: Review[];
   // Who a review is still requested from: user logins and team slugs.
   pendingReviewers: string[];
+  // Whether a review is also still requested from someone the token may not
+  // read, such as a team, whom `pendingReviewers` leaves out.
+  unreadableRequest: boolean;
   // The issue its body names as its Ticket, null when it names none.
   ticket: number | null;
   // Its CI status, null when nothing is reported on its latest commit or the
@@ -443,6 +446,7 @@ function authoredPR (node: AuthoredNode): AuthoredPR {
       if (reviewer === null) return []
       return [reviewer.__typename === 'Team' ? reviewer.combinedSlug : reviewer.login]
     }),
+    unreadableRequest: node.reviewRequests.nodes.some(({ requestedReviewer }) => requestedReviewer === null),
     ticket: ticket(node),
     ciStatus: ciStatus(node),
     mergeConflict: node.mergeable === 'UNKNOWN' ? null : node.mergeable === 'CONFLICTING',

@@ -331,6 +331,7 @@ export function pageModel (state: State, now: Date): PageModel {
         ...authoredPRRow(pr, now),
         repository: pr.repository,
         mergeConflict: pr.mergeConflict === true,
+        unreadableRequest: pr.unreadableRequest,
       })),
       reviewInbox: state.reviewInbox,
       reviewedPRs: state.reviewedPRs,
