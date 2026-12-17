@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { type ReactNode, useSyncExternalStore } from 'react'
 import { cn } from '@/lib/utils'
 import type { Dashboard } from '../stunt/dashboard.ts'
-import { foldedCookie, foldedValue, isFolded, toggleFolded } from './folded-repositories.ts'
+import { foldedCookie, foldedValue, isFolded, withFolded } from './folded-repositories.ts'
 import { PulsingCount } from './pulsing-count.tsx'
 import { repositoryHref } from './repository-href.ts'
 
@@ -19,8 +19,10 @@ function subscribeToFolds (onChange: () => void) {
 // A repository in a column of the dashboard, with how many PRs it has there.
 // Its heading folds and unfolds its PRs, `children`, except the name, which
 // links to its page if it has one. The cookie alone holds what is folded, read
-// again at every toggle so a fold made in another tab is kept.
-// `foldedOnServer` is whether the page came with it folded.
+// again at every toggle so a fold made in another tab is kept. A toggle sets
+// the opposite of what this tab shows, as another tab may have folded or
+// unfolded it since this one rendered. `foldedOnServer` is whether the page
+// came with it folded.
 export function FoldableRepository ({
   column,
   name,
@@ -43,7 +45,7 @@ export function FoldableRepository ({
   )
 
   function toggle () {
-    document.cookie = foldedCookie(toggleFolded(foldedValue(document.cookie), { column, name }))
+    document.cookie = foldedCookie(withFolded(foldedValue(document.cookie), { column, name }, !folded))
     for (const listener of listeners) listener()
   }
 

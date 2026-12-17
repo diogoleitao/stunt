@@ -26,11 +26,11 @@ export function isFolded (value: string | undefined, repository: ColumnRepositor
   return entries(value).includes(entry(repository))
 }
 
-// The cookie's value once `repository` is folded, or unfolded if `value` has
-// it folded, leaving every other repository as it is.
-export function toggleFolded (value: string | undefined, repository: ColumnRepository): string {
-  const others = entries(value).filter((folded) => folded !== entry(repository))
-  return (isFolded(value, repository) ? others : [...others, entry(repository)]).join(SEPARATOR)
+// The cookie's value once `repository` is folded, or unfolded, whichever it is
+// in `value`, leaving every other repository as it is.
+export function withFolded (value: string | undefined, repository: ColumnRepository, folded: boolean): string {
+  const others = entries(value).filter((other) => other !== entry(repository))
+  return (folded ? [...others, entry(repository)] : others).join(SEPARATOR)
 }
 
 // The folded cookie's value among `cookies`, as document.cookie lists them.
