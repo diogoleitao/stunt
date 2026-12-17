@@ -1,0 +1,32 @@
+name: PR title
+
+# Apart from CI so that editing a title does not rerun the build.
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+
+permissions: {}
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the title follows Conventional Commits
+        env:
+          # Read from the environment, never interpolated into the script: anyone can write a PR title.
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^[a-z]+(\([^()]+\))?!?: [^ ]'
+          if [[ ! "$TITLE" =~ $pattern ]]; then
+            echo '::error::The PR title must follow Conventional Commits, such as "feat: add a thing" or "fix(cli): stop a crash". For a PR from the Revert button on GitHub, retitle it to "revert: ...". See CONTRIBUTING.md.'
+            exit 1
+          fi
