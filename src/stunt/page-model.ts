@@ -3,6 +3,7 @@ import { type AuthoredPR, type CIStatus, type Review, standingReviews } from '..
 import { type Dashboard, dashboard } from './dashboard.ts'
 import type { FeatureLink } from './features.ts'
 import type { IssueTracker } from './issue-trackers.ts'
+import { latestUpdateFirst } from './latest-update.ts'
 import { requestTime } from './request-time.ts'
 import { parentPRs, type Stack, type StackablePR, stacksOf } from './stacks.ts'
 
@@ -293,7 +294,7 @@ export function pageModel (state: State, now: Date): PageModel {
         authoredPRs,
         parents,
         links,
-        (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+        latestUpdateFirst,
         (pr, depth) => ({ ...authoredPRRow(pr, now), depth })
       ),
       // Only a GitHub repository groups its Review inbox by Feature.

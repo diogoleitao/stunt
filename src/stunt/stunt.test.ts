@@ -1797,6 +1797,9 @@ describe('an Authored PR on the dashboard', () => {
     // Failing CI, a merge conflict, or changes requested outweigh all else.
     ['failing CI and someone pending', { ci: 'FAILURE', pending: ['user-2'] }, 'needsAttention', ['Waiting on user-2']],
     ['failing CI once approved', { ci: 'FAILURE', reviews: { 'user-2': 'APPROVED' } }, 'needsAttention', ['Approved by user-2']],
+    ['failing CI, a comment, and someone pending once approved', { ci: 'FAILURE', reviews: { 'user-2': 'APPROVED', 'user-4': 'COMMENTED' }, pending: ['user-3'] }, 'needsAttention', ['Approved by user-2']],
+    ['failing CI and a comment', { ci: 'FAILURE', reviews: { 'user-4': 'COMMENTED' } }, 'needsAttention', ['Comment by user-4']],
+    ['a merge conflict and a comment once approved', { mergeable: 'CONFLICTING', reviews: { 'user-2': 'APPROVED', 'user-4': 'COMMENTED' } }, 'needsAttention', ['Merge conflict', 'Comment by user-4']],
     ['a merge conflict and someone pending', { mergeable: 'CONFLICTING', pending: ['user-2'] }, 'needsAttention', ['Merge conflict']],
     ['a merge conflict once approved', { mergeable: 'CONFLICTING', reviews: { 'user-2': 'APPROVED' } }, 'needsAttention', ['Merge conflict']],
     ['changes requested and someone else pending', { reviews: { 'user-2': 'CHANGES_REQUESTED' }, pending: ['user-3'] }, 'needsAttention', ['Changes requested by user-2']],

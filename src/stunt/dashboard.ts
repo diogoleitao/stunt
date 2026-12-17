@@ -1,4 +1,5 @@
 import type { PRRef, ReviewedPR, ReviewInboxPR } from '../github/prs.ts'
+import { latestUpdateFirst } from './latest-update.ts'
 import type { AuthoredPRRow, CIStatus, ReviewerRow } from './page-model.ts'
 import { requestTime } from './request-time.ts'
 
@@ -79,12 +80,15 @@ function placedAuthoredPR (pr: DashboardAuthoredPR): Placed {
   const pending = reviewersWho('pending')
   const approved = pr.reviewStatus === 'approved'
 
-  const column = (): keyof Dashboard => {
-    if (pr.ciStatus === 'failing' || pr.mergeConflict || changesRequested.length > 0) return 'needsAttention'
+  const needsChanges = pr.mergeConflict || changesRequested.length > 0
+
+  const columnOf = (): keyof Dashboard => {
+    if (pr.ciStatus === 'failing' || needsChanges) return 'needsAttention'
     if (approved) return 'toMerge'
     if (comments.length > 0 || pending.length === 0) return 'needsAttention'
     return 'waitingOnOthers'
   }
+  const column = columnOf()
 
   // It can be approved with no approval standing, such as once its only
   // approver is requested again, and then names no one.
@@ -94,7 +98,9 @@ function placedAuthoredPR (pr: DashboardAuthoredPR): Placed {
     pending.length === 0 ? [] : [{ kind: 'waiting', text: `${text} on ${pending.join(', ')}` }]
 
   const badges = (): DashboardBadge[] => {
-    if (column() === 'toMerge') return [approval, ...comment, ...waiting('Still waiting')]
+    if (column === 'toMerge') return [approval, ...comment, ...waiting('Still waiting')]
+    // Only its failing CI, which its dot shows, keeps it out of To merge.
+    if (approved && !needsChanges) return [approval]
     const reasons: DashboardBadge[] = []
     if (pr.mergeConflict) reasons.push({ kind: 'merge conflict', text: 'Merge conflict' })
     if (changesRequested.length > 0) {
@@ -104,12 +110,11 @@ function placedAuthoredPR (pr: DashboardAuthoredPR): Placed {
     if (!approved && [changesRequested, comments, pending].every((names) => names.length === 0)) {
       reasons.push({ kind: 'no one requested', text: 'No one requested' })
     }
-    if (reasons.length > 0) return reasons
-    // It waits on others, or only its CI is failing, which its dot shows.
-    return approved ? [approval] : waiting('Waiting')
+    // With no reason, it waits on others, or would but for its failing CI.
+    return reasons.length > 0 ? reasons : waiting('Waiting')
   }
 
-  return placed(pr, column(), badges(), pr.ciStatus)
+  return placed(pr, column, badges(), pr.ciStatus)
 }
 
 // A Review inbox PR, with who requested the review, or no one when the
@@ -144,10 +149,6 @@ function dashboardColumn (prs: Placed[], column: keyof Dashboard, withPage: Set<
       .map(([name, prs]) => ({ name, hasPage: withPage.has(name), prs }))
       .sort(byOwnerThenName),
   }
-}
-
-function latestUpdateFirst (a: { updatedAt: string }, b: { updatedAt: string }): number {
-  return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
 }
 
 // The dashboard of the viewer's PRs, drafts left out. `withPage` names the
