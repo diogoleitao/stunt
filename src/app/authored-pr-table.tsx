@@ -8,24 +8,25 @@ import { cn } from '@/lib/utils'
 import type {
   AuthoredPRGroup,
   AuthoredPRRow,
-  CIStatus,
   ReviewerRow,
   ReviewRow,
   ReviewStatus,
 } from '../stunt/page-model.ts'
+import { BADGE_TONES } from './badge-tones.ts'
 import { Badge } from './badge.tsx'
+import { CIDot } from './ci-dot.tsx'
 import { FeatureGroups } from './feature-groups.tsx'
 import { SortableHead } from './sortable-head.tsx'
 import { type AuthoredPRColumn, nextSort, type Sort, sortedAuthoredPRs } from './sorted-groups.ts'
 import { StackIndent } from './stack-indent.tsx'
 
 const STATE_STYLES: Record<ReviewStatus | ReviewRow['state'] | ReviewerRow['state'], string> = {
-  'review required': 'border-border text-muted-foreground',
-  approved: 'border-emerald-600/30 bg-emerald-600/10 text-emerald-700 dark:text-emerald-400',
-  'changes requested': 'border-destructive/30 bg-destructive/10 text-destructive',
-  commented: 'border-yellow-500/40 bg-yellow-500/15 text-yellow-800 dark:text-yellow-400',
-  dismissed: 'border-border text-muted-foreground line-through',
-  pending: 'border-dashed border-border text-muted-foreground',
+  'review required': BADGE_TONES.grey,
+  approved: BADGE_TONES.green,
+  'changes requested': BADGE_TONES.red,
+  commented: BADGE_TONES.yellow,
+  dismissed: `${BADGE_TONES.grey} line-through`,
+  pending: BADGE_TONES.dashed,
 }
 
 // A repository's Authored PRs, under their Feature headings, sorted within
@@ -88,7 +89,7 @@ export function AuthoredPRTable ({ groups }: { groups: AuthoredPRGroup[] }) {
                 </TableCell>
                 <TableCell className='text-muted-foreground tabular-nums'>
                   <div className='flex items-center gap-1.5'>
-                    <CIDot pr={pr} />#{pr.number}
+                    <CIDot url={pr.url} ciStatus={pr.ciStatus} />#{pr.number}
                   </div>
                 </TableCell>
                 <TableCell className='max-w-0 w-full'>
@@ -103,7 +104,7 @@ export function AuthoredPRTable ({ groups }: { groups: AuthoredPRGroup[] }) {
                     >
                       {pr.title}
                     </a>
-                    {pr.draft && <Badge className='border-border text-muted-foreground'>draft</Badge>}
+                    {pr.draft && <Badge className={BADGE_TONES.grey}>draft</Badge>}
                   </div>
                 </TableCell>
                 <TableCell className='text-muted-foreground'>{pr.author}</TableCell>
@@ -126,30 +127,6 @@ export function AuthoredPRTable ({ groups }: { groups: AuthoredPRGroup[] }) {
             </Fragment>
           )
         })}
-    />
-  )
-}
-
-const CI_DOT_STYLES: Record<CIStatus, string> = {
-  passing: 'bg-emerald-500',
-  pending: 'bg-amber-400',
-  failing: 'bg-destructive',
-}
-
-// The PR's CI status as a dot opening its CI runs on GitHub, without opening
-// or closing the row. Nothing when it has no CI status.
-function CIDot ({ pr }: { pr: AuthoredPRRow }) {
-  if (pr.ciStatus === null) return null
-  const label = `CI ${pr.ciStatus}`
-  return (
-    <a
-      href={`${pr.url}/checks`}
-      target='_blank'
-      rel='noreferrer'
-      title={label}
-      aria-label={label}
-      className={cn('inline-block size-2 shrink-0 rounded-full', CI_DOT_STYLES[pr.ciStatus])}
-      onClick={(event) => event.stopPropagation()}
     />
   )
 }

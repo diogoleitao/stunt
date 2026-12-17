@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { TableCell, TableHead, TableRow } from '@/components/ui/table'
 import type { ReviewInboxGroup } from '../stunt/page-model.ts'
+import { BADGE_TONES } from './badge-tones.ts'
 import { Badge } from './badge.tsx'
 import { FeatureGroups } from './feature-groups.tsx'
 import { SortableHead } from './sortable-head.tsx'
@@ -43,11 +44,7 @@ export function ReviewInboxTable ({ groups }: { groups: ReviewInboxGroup[] }) {
                 <a href={pr.url} target='_blank' rel='noreferrer' className='truncate font-medium hover:underline'>
                   {pr.title}
                 </a>
-                {pr.reRequest && (
-                  <Badge className='border-amber-600/30 bg-amber-600/10 text-amber-700 dark:text-amber-400'>
-                    re-request
-                  </Badge>
-                )}
+                {pr.reRequest && <Badge className={BADGE_TONES.amber}>re-request</Badge>}
               </div>
             </TableCell>
             <TableCell className='text-muted-foreground'>{pr.author}</TableCell>

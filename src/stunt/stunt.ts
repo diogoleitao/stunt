@@ -85,6 +85,13 @@ function newReviews (state: State, authoredPRs: AuthoredPR[], viewer: string): R
     )
 }
 
+// `authoredPRs`, each whose merge conflict GitHub has not worked out keeping
+// the answer `state` has for it.
+function withKnownConflicts (state: State, authoredPRs: AuthoredPR[]): AuthoredPR[] {
+  const known = new Map(state.authoredPRs.map((pr) => [prId(pr), pr.mergeConflict]))
+  return authoredPRs.map((pr) => ({ ...pr, mergeConflict: pr.mergeConflict ?? known.get(prId(pr)) ?? null }))
+}
+
 // The ids of the Review requests `kept` and those of `inbox`, each once.
 function announcedIds (kept: string[], inbox: ReviewInboxPR[]): string[] {
   return [...new Set([...kept, ...inbox.map(reviewRequestId)])]
@@ -108,10 +115,10 @@ export function openStunt ({ github, gh, dataDir, configPath, home, clock }: Stu
   }
 
   // Asks GitHub once for what changed, of `repository` alone when given, and
-  // reads the Issue tracker of each repository it saw and the Features its PRs
-  // ship. `reviewsToAnnounce` gives the new reviews in a state, and
-  // `inboxSkipped` tells whether the Review inbox search skipped a PR the
-  // token may not read.
+  // reads the Issue tracker of each repository with an Authored PR or a Review
+  // inbox PR and the Features those PRs ship. `reviewsToAnnounce` gives the new
+  // reviews in a state, and `inboxSkipped` tells whether the Review inbox
+  // search skipped a PR the token may not read.
   async function look (repository?: string) {
     const config = await readConfig(configPath, home)
     const { viewer, prs, inboxSkipped } = await fetchPRs(github, repository)
@@ -139,6 +146,7 @@ export function openStunt ({ github, gh, dataDir, configPath, home, clock }: Stu
       return {
         checkedAt,
         ...prs,
+        authoredPRs: withKnownConflicts(state, prs.authoredPRs),
         announced: announcedIds(inboxSkipped ? state.announced : [], prs.reviewInbox),
         announcedReviews: reviewIds(prs.authoredPRs),
         issueTrackers,
@@ -176,8 +184,9 @@ export function openStunt ({ github, gh, dataDir, configPath, home, clock }: Stu
       const otherReviews = new Set(reviewIds(otherAuthored))
       return {
         ...state,
-        authoredPRs: [...otherAuthored, ...prs.authoredPRs],
+        authoredPRs: [...otherAuthored, ...withKnownConflicts(state, prs.authoredPRs)],
         reviewInbox: [...otherInbox, ...prs.reviewInbox],
+        reviewedPRs: [...state.reviewedPRs.filter(other), ...prs.reviewedPRs],
         announced: announcedIds(kept, prs.reviewInbox),
         announcedReviews:
           state.announcedReviews === undefined
@@ -203,10 +212,10 @@ export function openStunt ({ github, gh, dataDir, configPath, home, clock }: Stu
   }
 
   // A PR check: looks at `pr` alone and replaces what the last check saw of
-  // it, adding it to or removing it from the Authored PRs and the Review
-  // inbox. Resolves to its Notifications. It reads no Issue tracker or Ticket,
-  // so it costs one query: until the next check, its PR stays under the
-  // Feature the last check linked it to, or Unfiled.
+  // it, adding it to or removing it from the Authored PRs, the Review inbox,
+  // and the Reviewed PRs. Resolves to its Notifications. It reads no Issue
+  // tracker or Ticket, so it costs one query: until the next check, its PR
+  // stays under the Feature the last check linked it to, or Unfiled.
   async function checkPR (pr: PRRef): Promise<Notification[]> {
     const { viewer, prs } = await fetchPR(github, pr)
     const reviewsToAnnounce = await findReviewsToAnnounce(prs.authoredPRs, viewer)

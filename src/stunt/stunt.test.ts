@@ -93,9 +93,10 @@ const THREAD_REPLY: ReviewContent = { body: '', comments: { totalCount: 1, nodes
 const THREAD_START: ReviewContent = { body: '', comments: { totalCount: 1, nodes: [{ replyTo: null }] } }
 
 // The recorded check responses predate the query reading PR bodies, latest
-// commits, and branches, so each PR in `data` gets an empty body, a latest
-// commit with nothing reported on it, and a branch of its own based on `main`,
-// its repository's default branch, unless a test gives it its own.
+// commits, merge conflicts, and branches, so each PR in `data` gets an empty
+// body, a latest commit with nothing reported on it, no merge conflict, and a
+// branch of its own based on `main`, its repository's default branch, unless a
+// test gives it its own.
 function withUnrecordedFields (data: Record<string, unknown>) {
   const prs = Object.entries(data).flatMap(([key, value]) => {
     if (key === 'authored' || key === 'inbox') {
@@ -109,6 +110,7 @@ function withUnrecordedFields (data: Record<string, unknown>) {
 function addUnrecordedFields (pr: object) {
   if (!('body' in pr)) Object.assign(pr, { body: '' })
   if (!('commits' in pr)) Object.assign(pr, latestCommit(null))
+  if (!('mergeable' in pr)) Object.assign(pr, { mergeable: 'MERGEABLE' })
   if (!('headRefName' in pr)) {
     const { number } = pr as { number: number }
     Object.assign(pr, { baseRefName: 'main', headRefName: `branch-${number}`, isCrossRepository: false })
@@ -321,12 +323,49 @@ const NO_AUTHORED = { data: { ...authoredFull.data, authored: { ...authoredFull.
 
 type RecordedInboxPR = (typeof inboxFull)['data']['inbox']['nodes'][number]
 
+// The PRs I reviewed, as GitHub answers their search. No such answer was
+// recorded, so `nodes` are made by `reviewed`.
+function reviewedHolding (...nodes: ReturnType<typeof reviewed>[]) {
+  return { data: { reviewed: { pageInfo: { hasNextPage: false, endCursor: null as string | null }, nodes } } }
+}
+
+// Someone else's open PR `number` as the search for the PRs I reviewed
+// returns it, with user-7 its author unless `changes` says otherwise.
+function reviewed (
+  number: number,
+  reviews: ReturnType<typeof review>[],
+  { repository = 'owner-3/repo-6', pending = [], ...changes }: {
+    repository?: string;
+    pending?: string[];
+    state?: string;
+    isDraft?: boolean;
+    updatedAt?: string;
+  } = {}
+) {
+  return {
+    number,
+    state: 'OPEN',
+    isDraft: false,
+    title: `Reviewed PR ${number}`,
+    url: `https://github.com/${repository}/pull/${number}`,
+    updatedAt: '2026-10-30T12:00:00Z',
+    author: { login: 'user-7' },
+    repository: { nameWithOwner: repository },
+    reviews: { nodes: reviews },
+    reviewRequests: { nodes: pending.map((login) => ({ requestedReviewer: { __typename: 'User', login } })) },
+    ...changes,
+  }
+}
+
+// A check's searches.
+type Search = 'authored' | 'inbox' | 'reviewed'
+
 // A check's response as GitHub answers it with each search's PRs.
-type Searches = { data: Record<'authored' | 'inbox', { nodes: ({ number: number } | null)[] }> }
+type Searches = { data: Record<Search, { nodes: ({ number: number } | null)[] }> }
 
 // `response` as GitHub answers it when the token may not read PR `number` in
 // search `key` either: null in its place, and an error on that place.
-function unreadable (response: Recorded & { errors?: object[] }, key: 'authored' | 'inbox', number: number) {
+function unreadable (response: Recorded & { errors?: object[] }, key: Search, number: number) {
   const { errors = [], ...rest } = response
   const answered = structuredClone(rest) as Searches
   const index = answered.data[key].nodes.findIndex((node) => node?.number === number)
@@ -336,9 +375,9 @@ function unreadable (response: Recorded & { errors?: object[] }, key: 'authored'
 }
 
 // One check's response: recorded Authored PRs and a recorded Review inbox,
-// which were recorded apart.
-function checkResponse (authored: Recorded, inbox: Recorded = NO_INBOX) {
-  return { data: { ...authored.data, ...inbox.data } }
+// which were recorded apart, and the PRs I reviewed, none unless given.
+function checkResponse (authored: Recorded, inbox: Recorded = NO_INBOX, reviewedPRs: Recorded = reviewedHolding()) {
+  return { data: { ...authored.data, ...inbox.data, ...reviewedPRs.data } }
 }
 
 // The recorded full response, without the PRs that were merged or closed.
@@ -457,9 +496,70 @@ function unfiled<Row> (...prs: Row[]) {
   return [{ feature: null, prs }]
 }
 
+// Authored PR `n` of the recorded ones as its dashboard card shows it, with no
+// CI status and one badge.
+function card (n: number, repository: string, number: number, kind: string, text: string) {
+  return {
+    number,
+    title: `Authored PR ${n}`,
+    url: `https://github.com/${repository}/pull/${number}`,
+    ciStatus: null,
+    badges: [{ kind, text }],
+  }
+}
+
 // The page model after one check of authored-prs-full.json at NOW.
 const ALL_AUTHORED = {
   checkedAt: '2026-11-01T12:00:00.000Z',
+  // Every Authored PR but the draft, #381.
+  dashboard: {
+    needsAttention: {
+      count: 5,
+      repositories: [
+        {
+          name: 'owner-1/repo-1',
+          hasPage: true,
+          prs: [card(1, 'owner-1/repo-1', 136, 'changes requested', 'Changes requested by user-2')],
+        },
+        {
+          name: 'owner-1/repo-2',
+          hasPage: true,
+          prs: [
+            card(3, 'owner-1/repo-2', 10420, 'comment', 'Comment by user-2'),
+            card(4, 'owner-1/repo-2', 9968, 'changes requested', 'Changes requested by user-2'),
+          ],
+        },
+        {
+          name: 'owner-2/repo-4',
+          hasPage: true,
+          prs: [
+            card(8, 'owner-2/repo-4', 28, 'comment', 'Comment by user-2'),
+            card(7, 'owner-2/repo-4', 27, 'comment', 'Comment by user-2'),
+          ],
+        },
+      ],
+    },
+    waitingOnOthers: {
+      count: 1,
+      repositories: [
+        {
+          name: 'owner-1/repo-2',
+          hasPage: true,
+          prs: [card(2, 'owner-1/repo-2', 10412, 'waiting', 'Waiting on user-2')],
+        },
+      ],
+    },
+    toMerge: {
+      count: 1,
+      repositories: [
+        {
+          name: 'owner-2/repo-4',
+          hasPage: true,
+          prs: [card(6, 'owner-2/repo-4', 25, 'approved', 'Approved by user-2')],
+        },
+      ],
+    },
+  },
   repositories: [
     {
       name: 'owner-1/repo-1',
@@ -650,7 +750,7 @@ describe('a check', () => {
     expect(await app.pageModel()).toEqual(ALL_AUTHORED)
   })
 
-  it('makes one query when the first pages hold every Authored PR and the whole Review inbox', async () => {
+  it('makes one query when the first pages hold every Authored PR, Review inbox PR, and Reviewed PR', async () => {
     const github = fakeGitHub([checkResponse(authoredFull, inboxFull)])
 
     await stunt(github).check()
@@ -659,6 +759,7 @@ describe('a check', () => {
     expect(github.calls[0].variables).toMatchObject({
       authoredSearch: 'is:pr is:open author:@me',
       inboxSearch: 'is:pr is:open user-review-requested:@me',
+      reviewedSearch: 'is:pr is:open reviewed-by:@me -author:@me',
     })
   })
 
@@ -785,7 +886,12 @@ describe('a check', () => {
   })
 
   it('shows nothing before the first check', async () => {
-    expect(await stunt(fakeGitHub([])).pageModel()).toEqual({ repositories: [], owners: [] })
+    const empty = { count: 0, repositories: [] }
+    expect(await stunt(fakeGitHub([])).pageModel()).toEqual({
+      dashboard: { needsAttention: empty, waitingOnOthers: empty, toMerge: empty },
+      repositories: [],
+      owners: [],
+    })
   })
 
   it('loads a state saved while Tasks existed, and keeps working', async () => {
@@ -817,11 +923,11 @@ describe('a check', () => {
   })
 })
 
-// A check's response holding only the Authored PRs and Review inbox PRs of
-// `repository`, as GitHub answers a Repository check of it.
+// A check's response holding only the PRs of `repository`, as GitHub answers a
+// Repository check of it.
 function inRepository (response: { data: Record<string, unknown> }, repository: string) {
   const restricted = structuredClone(response)
-  for (const key of ['authored', 'inbox']) {
+  for (const key of ['authored', 'inbox', 'reviewed']) {
     const page = restricted.data[key] as { nodes: { repository: { nameWithOwner: string } }[] } | undefined
     if (page !== undefined) page.nodes = page.nodes.filter((node) => node.repository.nameWithOwner === repository)
   }
@@ -829,7 +935,7 @@ function inRepository (response: { data: Record<string, unknown> }, repository: 
 }
 
 describe('a Repository check', () => {
-  it('asks GitHub only for the Authored PRs and the Review inbox of its repository', async () => {
+  it('asks GitHub only for the Authored PRs, the Review inbox, and the Reviewed PRs of its repository', async () => {
     const github = fakeGitHub([inRepository(checkResponse(authoredFull, inboxFull), 'owner-1/repo-2')])
 
     await stunt(github).checkRepository('owner-1/repo-2')
@@ -838,6 +944,7 @@ describe('a Repository check', () => {
     expect(github.calls[0].variables).toMatchObject({
       authoredSearch: 'is:pr is:open author:@me repo:owner-1/repo-2',
       inboxSearch: 'is:pr is:open user-review-requested:@me repo:owner-1/repo-2',
+      reviewedSearch: 'is:pr is:open reviewed-by:@me -author:@me repo:owner-1/repo-2',
     })
   })
 
@@ -1638,8 +1745,437 @@ describe('the Review inbox', () => {
   })
 })
 
-describe('the dashboard and the sidebar', () => {
-  it("group the repositories by owner, owners by name, each owner's repositories by name, with their counts", async () => {
+type Model = Awaited<ReturnType<typeof modelOf>>
+
+// Every card in `model`'s dashboard, in order: its column, repository, and
+// PR number, then its badges.
+function cards ({ dashboard }: Model) {
+  return Object.entries(dashboard).flatMap(([column, { repositories }]) =>
+    repositories.flatMap(({ name, prs }) =>
+      prs.map((pr) => ({ column, pr: `${name}#${pr.number}`, badges: pr.badges.map((badge) => badge.text) }))
+    )
+  )
+}
+
+// The cards of PR `pr`, as `owner/repo#N`, each by its column and badges.
+function cardsOf (model: Model, pr: string) {
+  return cards(model)
+    .filter((card) => card.pr === pr)
+    .map(({ column, badges }) => ({ column, badges }))
+}
+
+// What GitHub says of an Authored PR: reviewers by the state of their one
+// review, who is still requested, the combined state of its CI runs, whether
+// it has a merge conflict, and its own review decision.
+type Standing = {
+  reviews?: Record<string, string>;
+  pending?: string[];
+  ci?: string;
+  mergeable?: string;
+  decision?: string;
+}
+
+// Authored PR #136 of owner-1/repo-1 alone, as `standing` says.
+function authoredStanding ({ reviews = {}, pending = [], ci, mergeable = 'MERGEABLE', decision }: Standing) {
+  const response = withPR(136, (pr) => {
+    Object.assign(pr, {
+      mergeable,
+      reviewDecision: decision ?? null,
+      reviews: {
+        nodes: Object.entries(reviews).map(([login, state], i) => review(login, state, `2026-10-2${i}T10:00:00Z`)),
+      },
+      reviewRequests: { nodes: pending.map((login) => ({ requestedReviewer: { __typename: 'User', login } })) },
+      ...latestCommit(ci === undefined ? null : { state: ci }),
+    })
+  })
+  response.data.authored.nodes = response.data.authored.nodes.filter((node) => node.number === 136)
+  return checkResponse(response)
+}
+
+describe('an Authored PR on the dashboard', () => {
+  it.each<[string, Standing, string, string[]]>([
+    // Failing CI, a merge conflict, or changes requested outweigh all else.
+    ['failing CI and someone pending', { ci: 'FAILURE', pending: ['user-2'] }, 'needsAttention', ['Waiting on user-2']],
+    ['failing CI once approved', { ci: 'FAILURE', reviews: { 'user-2': 'APPROVED' } }, 'needsAttention', ['Approved by user-2']],
+    ['a merge conflict and someone pending', { mergeable: 'CONFLICTING', pending: ['user-2'] }, 'needsAttention', ['Merge conflict']],
+    ['a merge conflict once approved', { mergeable: 'CONFLICTING', reviews: { 'user-2': 'APPROVED' } }, 'needsAttention', ['Merge conflict']],
+    ['changes requested and someone else pending', { reviews: { 'user-2': 'CHANGES_REQUESTED' }, pending: ['user-3'] }, 'needsAttention', ['Changes requested by user-2']],
+    ["changes requested over GitHub's approval", { reviews: { 'user-2': 'CHANGES_REQUESTED' }, decision: 'APPROVED' }, 'needsAttention', ['Changes requested by user-2']],
+    // Without those, approval outweighs a comment, pending CI, and whoever is
+    // pending.
+    ['an approval', { reviews: { 'user-2': 'APPROVED' } }, 'toMerge', ['Approved by user-2']],
+    ['an approval and pending CI', { ci: 'PENDING', reviews: { 'user-2': 'APPROVED' } }, 'toMerge', ['Approved by user-2']],
+    ['an approval and a comment', { reviews: { 'user-2': 'APPROVED', 'user-4': 'COMMENTED' } }, 'toMerge', ['Approved by user-2', 'Comment by user-4']],
+    ['an approval and someone pending', { reviews: { 'user-2': 'APPROVED' }, pending: ['user-3'] }, 'toMerge', ['Approved by user-2', 'Still waiting on user-3']],
+    ['an approval, a comment, and someone pending', { reviews: { 'user-2': 'APPROVED', 'user-4': 'COMMENTED' }, pending: ['user-3'] }, 'toMerge', ['Approved by user-2', 'Comment by user-4', 'Still waiting on user-3']],
+    ['an approval by no one who still stands', { pending: ['user-2'], decision: 'APPROVED' }, 'toMerge', ['Approved', 'Still waiting on user-2']],
+    // Not approved, with a comment or no one to wait for.
+    ['a comment and someone pending', { reviews: { 'user-4': 'COMMENTED' }, pending: ['user-3'] }, 'needsAttention', ['Comment by user-4']],
+    ['no reviewer', {}, 'needsAttention', ['No one requested']],
+    ['only a dismissed review', { reviews: { 'user-2': 'DISMISSED' } }, 'needsAttention', ['No one requested']],
+    ["an approval GitHub's decision does not count, and no one pending", { reviews: { 'user-2': 'APPROVED' }, decision: 'REVIEW_REQUIRED' }, 'needsAttention', ['No one requested']],
+    // Not approved, with someone to wait for and no feedback.
+    ['only people pending', { pending: ['user-2', 'user-4'] }, 'waitingOnOthers', ['Waiting on user-2, user-4']],
+    ['passing CI and someone pending', { ci: 'SUCCESS', pending: ['user-2'] }, 'waitingOnOthers', ['Waiting on user-2']],
+    ['pending CI and someone pending', { ci: 'PENDING', pending: ['user-2'] }, 'waitingOnOthers', ['Waiting on user-2']],
+    // Several badges at once, the latest reviewer named first.
+    [
+      'everything wrong with it',
+      {
+        mergeable: 'CONFLICTING',
+        ci: 'ERROR',
+        reviews: { 'user-2': 'CHANGES_REQUESTED', 'user-3': 'CHANGES_REQUESTED', 'user-4': 'COMMENTED' },
+      },
+      'needsAttention',
+      ['Merge conflict', 'Changes requested by user-3, user-2', 'Comment by user-4'],
+    ],
+    ['a merge conflict and no reviewer', { mergeable: 'CONFLICTING' }, 'needsAttention', ['Merge conflict', 'No one requested']],
+  ])('with %s shows once, in its column, with its badges', async (_, standing, column, badges) => {
+    expect(cardsOf(await modelOf(authoredStanding(standing)), 'owner-1/repo-1#136')).toEqual([{ column, badges }])
+  })
+
+  it('moves from Needs attention to Waiting on others once whoever requested changes is requested again', async () => {
+    const changesRequested = { 'user-2': 'CHANGES_REQUESTED' }
+    const before = await modelOf(authoredStanding({ reviews: changesRequested, pending: ['user-3'] }))
+    const after = await modelOf(
+      authoredStanding({ reviews: changesRequested, pending: ['user-3', 'user-2'], decision: 'CHANGES_REQUESTED' })
+    )
+
+    expect(cardsOf(before, 'owner-1/repo-1#136')).toEqual([
+      { column: 'needsAttention', badges: ['Changes requested by user-2'] },
+    ])
+    expect(cardsOf(after, 'owner-1/repo-1#136')).toEqual([
+      { column: 'waitingOnOthers', badges: ['Waiting on user-3, user-2'] },
+    ])
+  })
+
+  it('never shows while a draft, and still shows on its repository page', async () => {
+    const model = await modelOf(checkResponse(authoredFull))
+
+    expect(cardsOf(model, 'owner-1/repo-3#381')).toEqual([])
+    expect(model.repositories.find(({ name }) => name === 'owner-1/repo-3')?.authoredPRs[0].prs[0]).toMatchObject({
+      number: 381,
+      draft: true,
+    })
+  })
+
+  const CONFLICT = [{ column: 'needsAttention', badges: ['Merge conflict'] }]
+  const NO_CONFLICT = [{ column: 'waitingOnOthers', badges: ['Waiting on user-2'] }]
+
+  it.each([
+    ['a check', (app: ReturnType<typeof stunt>) => app.check()],
+    ['a Repository check', (app: ReturnType<typeof stunt>) => app.checkRepository('owner-1/repo-1')],
+  ])('keeps its last known merge conflict in %s while GitHub answers UNKNOWN, until it answers MERGEABLE', async (_, look) => {
+    const answering = (mergeable: string) => authoredStanding({ mergeable, pending: ['user-2'] })
+    const app = stunt(
+      fakeGitHub([
+        answering('UNKNOWN'),
+        answering('CONFLICTING'),
+        answering('UNKNOWN'),
+        answering('UNKNOWN'),
+        answering('MERGEABLE'),
+        answering('UNKNOWN'),
+      ])
+    )
+    const seen = []
+    for (let i = 0; i < 6; i++) {
+      await look(app)
+      seen.push(cardsOf(await app.pageModel(), 'owner-1/repo-1#136'))
+    }
+
+    expect(seen).toEqual([NO_CONFLICT, CONFLICT, CONFLICT, CONFLICT, NO_CONFLICT, NO_CONFLICT])
+  })
+
+  it('keeps its last known merge conflict in a PR check while GitHub answers UNKNOWN, until it answers MERGEABLE', async () => {
+    const answering = (mergeable: string) => authoredStanding({ mergeable, pending: ['user-2'] })
+    const github = fakeGitHub([answering('CONFLICTING')])
+    const app = stunt(github)
+    await app.check()
+    const seen = []
+    for (const mergeable of ['UNKNOWN', 'MERGEABLE', 'UNKNOWN', 'CONFLICTING']) {
+      const { authored } = answering(mergeable).data as unknown as { authored: { nodes: object[] } }
+      github.prs['owner-1/repo-1#136'] = asked(authored.nodes[0])
+      await app.checkPR({ repository: 'owner-1/repo-1', number: 136 })
+      seen.push(cardsOf(await app.pageModel(), 'owner-1/repo-1#136'))
+    }
+
+    expect(seen).toEqual([CONFLICT, NO_CONFLICT, NO_CONFLICT, CONFLICT])
+  })
+})
+
+describe('a Review inbox PR on the dashboard', () => {
+  it('shows in Needs attention, with who requested my review, and whether again', async () => {
+    const model = await modelOf(checkResponse(NO_AUTHORED, inboxHolding(10419, 353)))
+
+    expect(cards(model)).toEqual([
+      { column: 'needsAttention', pr: 'owner-1/repo-2#10419', badges: ['Review requested by user-5'] },
+      { column: 'needsAttention', pr: 'owner-1/repo-5#353', badges: ['Re-requested by user-6'] },
+    ])
+  })
+
+  it('names no one for a request too old for the check to have read', async () => {
+    const tooOld = withInboxPR(10419, (pr) => {
+      pr.timelineItems.nodes = []
+    })
+
+    expect(cardsOf(await modelOf(checkResponse(NO_AUTHORED, tooOld)), 'owner-1/repo-2#10419')).toEqual([
+      { column: 'needsAttention', badges: ['Review requested'] },
+    ])
+  })
+})
+
+describe('a Reviewed PR', () => {
+  const MINE = 'user-1'
+  const CHANGES_REQUESTED = review(MINE, 'CHANGES_REQUESTED', '2026-10-28T10:00:00Z')
+  const COMMENTED = review(MINE, 'COMMENTED', '2026-10-29T10:00:00Z')
+  const APPROVED = review(MINE, 'APPROVED', '2026-10-28T10:00:00Z')
+  const DISMISSED = review(MINE, 'DISMISSED', '2026-10-28T10:00:00Z')
+  const WAITING = { column: 'waitingOnOthers', badges: ['Waiting on user-7'] }
+
+  // The page model after one check returning `nodes` as the PRs I reviewed,
+  // and nothing else.
+  const reviewedModel = (...nodes: ReturnType<typeof reviewed>[]) =>
+    modelOf(checkResponse(NO_AUTHORED, NO_INBOX, reviewedHolding(...nodes)))
+
+  it.each([
+    ['requests changes', [CHANGES_REQUESTED]],
+    ['is a comment', [COMMENTED]],
+    ['requests changes, with a comment since', [CHANGES_REQUESTED, COMMENTED]],
+    ['is a comment after a dismissed verdict', [DISMISSED, COMMENTED]],
+    ["requests changes, with someone else's approval since", [CHANGES_REQUESTED, review('user-2', 'APPROVED', '2026-10-30T10:00:00Z')]],
+  ])('shows in Waiting on others, naming its author, while my standing review %s', async (_, reviews) => {
+    expect(cardsOf(await reviewedModel(reviewed(7, reviews)), 'owner-3/repo-6#7')).toEqual([WAITING])
+  })
+
+  it.each([
+    ['approves', [APPROVED]],
+    ['approves, with a comment since', [APPROVED, COMMENTED]],
+    ['is dismissed', [DISMISSED]],
+    ["is none, with someone else's comment", [review('user-2', 'COMMENTED', '2026-10-30T10:00:00Z')]],
+  ])('is not one while my standing review %s', async (_, reviews) => {
+    expect(cards(await reviewedModel(reviewed(7, reviews)))).toEqual([])
+  })
+
+  it('shows once, in Needs attention, when my review is requested again', async () => {
+    const again = reviewed(353, [CHANGES_REQUESTED], { repository: 'owner-1/repo-5', pending: ['user-7', MINE] })
+
+    expect(cards(await modelOf(checkResponse(NO_AUTHORED, inboxHolding(353), reviewedHolding(again))))).toEqual([
+      { column: 'needsAttention', pr: 'owner-1/repo-5#353', badges: ['Re-requested by user-6'] },
+    ])
+  })
+
+  it('never shows while a draft, nor once merged or closed, though the search still returns it', async () => {
+    const model = await reviewedModel(
+      reviewed(7, [COMMENTED], { isDraft: true }),
+      reviewed(8, [COMMENTED], { state: 'MERGED' }),
+      reviewed(9, [COMMENTED], { state: 'CLOSED' })
+    )
+
+    expect(cards(model)).toEqual([])
+  })
+
+  it('leaves its repository out of the sidebar and the switcher, and its Issue tracker and Features unread', async () => {
+    const github = fakeGitHub([checkResponse(authoredFull, inboxFull, reviewedHolding(reviewed(7, [COMMENTED])))])
+    const app = stunt(github)
+
+    await app.check()
+
+    const model = await app.pageModel()
+    const without = await modelOf(checkResponse(authoredFull, inboxFull))
+    expect(cardsOf(model, 'owner-3/repo-6#7')).toEqual([WAITING])
+    expect(model.repositories).toEqual(without.repositories)
+    expect(model.owners).toEqual(without.owners)
+    expect(github.declarationCalls).toHaveLength(1)
+    expect(Object.values(github.declarationCalls[0].variables)).not.toContain('repo-6')
+  })
+
+  it('is found on the next page of its search alone when that page overflows', async () => {
+    const page1 = reviewedHolding(reviewed(7, [COMMENTED]))
+    page1.data.reviewed.pageInfo = { hasNextPage: true, endCursor: 'Y3Vyc29yOjE=' }
+    const page2 = { data: { viewer: inboxFull.data.viewer, ...reviewedHolding(reviewed(8, [COMMENTED])).data } }
+    const github = fakeGitHub([checkResponse(authoredFull, NO_INBOX, page1), page2])
+    const app = stunt(github)
+
+    await app.check()
+
+    expect(github.calls.map((call) => call.variables)).toMatchObject([
+      { authored: true, inbox: true, reviewed: true, reviewedAfter: null },
+      { authored: false, inbox: false, reviewed: true, reviewedAfter: 'Y3Vyc29yOjE=' },
+    ])
+    const model = await app.pageModel()
+    expect(cardsOf(model, 'owner-3/repo-6#7')).toEqual([WAITING])
+    expect(cardsOf(model, 'owner-3/repo-6#8')).toEqual([WAITING])
+  })
+
+  it('is left out when the token may not read it, and every other one is kept', async () => {
+    const response = checkResponse(authoredFull, NO_INBOX, reviewedHolding(reviewed(7, [COMMENTED]), reviewed(8, [COMMENTED])))
+
+    const model = await modelOf(unreadable(response, 'reviewed', 7))
+
+    expect(cardsOf(model, 'owner-3/repo-6#7')).toEqual([])
+    expect(cardsOf(model, 'owner-3/repo-6#8')).toEqual([WAITING])
+  })
+
+  it('is kept when the token may not read a reviewer it is requested from', async () => {
+    const pr = reviewed(7, [COMMENTED])
+    const response = checkResponse(NO_AUTHORED, NO_INBOX, reviewedHolding({
+      ...pr,
+      reviewRequests: { nodes: [{ requestedReviewer: null as never }] },
+    }))
+    const errors = [forbidden(['reviewed', 'nodes', 0, 'reviewRequests', 'nodes', 0, 'requestedReviewer'])]
+
+    expect(cardsOf(await modelOf({ ...response, errors }), 'owner-3/repo-6#7')).toEqual([WAITING])
+  })
+
+  it('is the Review inbox PR a PR check finds I have reviewed since', async () => {
+    const pr = { repository: 'owner-1/repo-2', number: 10419 }
+    const github = fakeGitHub([checkResponse(authoredFull, inboxHolding(10419))])
+    const app = stunt(github)
+    await app.check()
+    github.prs['owner-1/repo-2#10419'] = asked(inboxNode(10419, (node) => {
+      withoutMyRequest(node)
+      ;(node.reviews.nodes as object[]).push(CHANGES_REQUESTED)
+    }))
+
+    await app.checkPR(pr)
+
+    const model = await app.pageModel()
+    expect(inboxRows(model, 'owner-1/repo-2')).toEqual([])
+    expect(cardsOf(model, 'owner-1/repo-2#10419')).toEqual([
+      { column: 'waitingOnOthers', badges: ['Waiting on user-5'] },
+    ])
+  })
+
+  it('is replaced or removed by a PR check of it, and left by one of another PR', async () => {
+    const github = fakeGitHub([
+      checkResponse(authoredFull, NO_INBOX, reviewedHolding(reviewed(7, [COMMENTED]), reviewed(8, [COMMENTED]))),
+    ])
+    const app = stunt(github)
+    await app.check()
+
+    github.prs['owner-3/repo-6#7'] = asked({ ...reviewed(7, [COMMENTED]), title: 'Renamed' })
+    await app.checkPR({ repository: 'owner-3/repo-6', number: 7 })
+    const { waitingOnOthers } = (await app.pageModel()).dashboard
+    expect(waitingOnOthers.repositories.at(-1)?.prs.map((pr) => pr.title).sort()).toEqual(['Renamed', 'Reviewed PR 8'])
+
+    github.prs['owner-3/repo-6#7'] = asked(reviewed(7, [COMMENTED], { state: 'MERGED' }))
+    await app.checkPR({ repository: 'owner-3/repo-6', number: 7 })
+    const model = await app.pageModel()
+    expect(cardsOf(model, 'owner-3/repo-6#7')).toEqual([])
+    expect(cardsOf(model, 'owner-3/repo-6#8')).toEqual([WAITING])
+  })
+
+  it('is replaced by a Repository check of its repository, and by no other', async () => {
+    const both = reviewedHolding(reviewed(7, [COMMENTED]), reviewed(8, [COMMENTED], { repository: 'owner-3/repo-7' }))
+    const app = stunt(
+      fakeGitHub([
+        checkResponse(authoredFull, NO_INBOX, both),
+        inRepository(checkResponse(authoredFull, NO_INBOX, reviewedHolding(reviewed(9, [COMMENTED]))), 'owner-3/repo-6'),
+      ])
+    )
+    await app.check()
+
+    await app.checkRepository('owner-3/repo-6')
+
+    const model = await app.pageModel()
+    expect(cardsOf(model, 'owner-3/repo-6#7')).toEqual([])
+    expect(cardsOf(model, 'owner-3/repo-6#9')).toEqual([WAITING])
+    expect(cardsOf(model, 'owner-3/repo-7#8')).toEqual([WAITING])
+  })
+})
+
+describe('the dashboard', () => {
+  // The numbers of the PRs in each repository of `column`, in order.
+  const numbers = ({ repositories }: Model['dashboard']['toMerge']) =>
+    repositories.map(({ name, prs }) => [name, prs.map((pr) => pr.number)])
+
+  it('orders repositories by name, and the PRs of each by kind, then oldest request or latest update first', async () => {
+    const comment = review('user-1', 'COMMENTED', '2026-10-29T10:00:00Z')
+    const authored = structuredClone(authoredFull)
+    for (const pr of authored.data.authored.nodes) {
+      if (pr.number === 10412 || pr.number === 27) pr.reviews.nodes = []
+      if (pr.number === 27 || pr.number === 28) addReviews(pr, review('user-2', 'APPROVED', '2026-10-31T10:00:00Z'))
+    }
+    const reviewedPRs = reviewedHolding(
+      reviewed(6, [comment], { repository: 'owner-1/repo-2', updatedAt: '2026-10-30T10:00:00Z' }),
+      reviewed(5, [comment], { repository: 'owner-1/repo-2', updatedAt: '2026-10-31T10:00:00Z' }),
+      reviewed(4, [comment], { repository: 'owner-1/repo-1' })
+    )
+
+    const { dashboard } = await modelOf(checkResponse(authored, inboxHolding(10419, 10404, 10306, 368), reviewedPRs))
+
+    expect(numbers(dashboard.needsAttention)).toEqual([
+      ['owner-1/repo-1', [136]],
+      ['owner-1/repo-2', [10306, 10404, 10419, 10420, 9968]],
+      ['owner-1/repo-3', [368]],
+    ])
+    expect(numbers(dashboard.waitingOnOthers)).toEqual([
+      ['owner-1/repo-1', [4]],
+      ['owner-1/repo-2', [10412, 5, 6]],
+    ])
+    expect(numbers(dashboard.toMerge)).toEqual([['owner-2/repo-4', [28, 27, 25]]])
+    expect([dashboard.needsAttention.count, dashboard.waitingOnOthers.count, dashboard.toMerge.count]).toEqual([7, 4, 3])
+  })
+
+  it('orders repositories as the sidebar does when one owner starts with the name of another', async () => {
+    const comment = review('user-1', 'COMMENTED', '2026-10-29T10:00:00Z')
+    const authored = structuredClone(authoredFull)
+    for (const pr of authored.data.authored.nodes) {
+      if (pr.number === 136) pr.repository.nameWithOwner = 'acme-labs/y'
+      if (pr.number === 9968) pr.repository.nameWithOwner = 'acme/x'
+    }
+    authored.data.authored.nodes = authored.data.authored.nodes.filter(({ number }) => number === 136 || number === 9968)
+    const reviewedPRs = reviewedHolding(
+      reviewed(1, [comment], { repository: 'acme-labs/y' }),
+      reviewed(2, [comment], { repository: 'acme/x' })
+    )
+
+    const { dashboard, owners } = await modelOf(checkResponse(authored, NO_INBOX, reviewedPRs))
+
+    const inOrder = ['acme/x', 'acme-labs/y']
+    expect(owners.flatMap((row) => row.repositories.map(({ name }) => name))).toEqual(inOrder)
+    expect(dashboard.needsAttention.repositories.map(({ name }) => name)).toEqual(inOrder)
+    expect(dashboard.waitingOnOthers.repositories.map(({ name }) => name)).toEqual(inOrder)
+  })
+
+  it('says which repositories have a page: those with an Authored PR, a draft included, or a Review inbox PR', async () => {
+    const comment = review('user-1', 'COMMENTED', '2026-10-29T10:00:00Z')
+    const inRepositories = ['owner-1/repo-3', 'owner-1/repo-5', 'owner-3/repo-6'].map((repository, i) =>
+      reviewed(i + 1, [comment], { repository })
+    )
+
+    const { dashboard } = await modelOf(checkResponse(authoredFull, inboxHolding(365), reviewedHolding(...inRepositories)))
+
+    expect(dashboard.waitingOnOthers.repositories.map(({ name, hasPage }) => [name, hasPage])).toEqual([
+      ['owner-1/repo-2', true],
+      ['owner-1/repo-3', true],
+      ['owner-1/repo-5', true],
+      ['owner-3/repo-6', false],
+    ])
+  })
+
+  it('shows the CI status of Authored PRs on their cards, and the title and link of every PR', async () => {
+    const failing = withPR(136, (pr) => Object.assign(pr, latestCommit({ state: 'FAILURE' })))
+
+    const { dashboard } = await modelOf(checkResponse(failing, inboxHolding(10419)))
+
+    expect(dashboard.needsAttention.repositories[0].prs[0]).toMatchObject({
+      number: 136,
+      title: 'Authored PR 1',
+      url: 'https://github.com/owner-1/repo-1/pull/136',
+      ciStatus: 'failing',
+    })
+    expect(dashboard.needsAttention.repositories[1].prs[0]).toMatchObject({
+      number: 10419,
+      title: 'Review inbox PR 1',
+      url: 'https://github.com/owner-1/repo-2/pull/10419',
+      ciStatus: null,
+    })
+  })
+})
+
+describe('the sidebar', () => {
+  it("groups the repositories by owner, owners by name, each owner's repositories by name, with their counts", async () => {
     const model = await modelOf(checkResponse(authoredFull, inboxFull))
 
     expect(model.owners).toEqual([
@@ -1692,6 +2228,33 @@ async function expectSavedWithAuthoredPRs () {
   expect(saved.authoredPRs).toHaveLength(authoredFull.data.authored.nodes.length)
   for (const pr of saved.authoredPRs as object[]) expect(pr).not.toHaveProperty('pendingReview')
 }
+
+describe('a state saved before Reviewed PRs and merge conflicts were read', () => {
+  async function savedWithoutThem () {
+    const { reviewedPRs: _reviewedPRs, authoredPRs, ...saved } = await savedState()
+    const prs = (authoredPRs as { mergeConflict: unknown }[]).map(({ mergeConflict: _mergeConflict, ...pr }) => pr)
+    await writeFile(path.join(dir, 'data', 'state.json'), JSON.stringify({ ...saved, authoredPRs: prs }))
+  }
+
+  it('loads with no Reviewed PRs and no merge conflicts', async () => {
+    const conflicting = withPR(10412, (pr) => Object.assign(pr, { mergeable: 'CONFLICTING' }))
+    const comment = review('user-1', 'COMMENTED', '2026-10-29T10:00:00Z')
+    await stunt(fakeGitHub([checkResponse(conflicting, NO_INBOX, reviewedHolding(reviewed(7, [comment])))])).check()
+    await savedWithoutThem()
+
+    expect(await stunt(fakeGitHub([])).pageModel()).toEqual(ALL_AUTHORED)
+  })
+
+  it('takes a Repository check', async () => {
+    await stunt(fakeGitHub([checkResponse(authoredFull)])).check()
+    await savedWithoutThem()
+    const later = inRepository(checkResponse(authoredFull), 'owner-1/repo-2')
+
+    await stunt(fakeGitHub([later])).checkRepository('owner-1/repo-2')
+
+    expect(await stunt(fakeGitHub([])).pageModel()).toEqual(ALL_AUTHORED)
+  })
+})
 
 describe('a state saved while Assigned PRs existed', () => {
   it('loads its PRs as Authored PRs', async () => {

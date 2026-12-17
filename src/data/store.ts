@@ -19,8 +19,8 @@ export type State = CheckedPRs & {
   // saved before reviews were announced has none, and its reviews are then
   // recorded without a Notification.
   announcedReviews?: string[];
-  // The Issue tracker of each repository the last check saw that declares
-  // one stunt groups by.
+  // The Issue tracker of each repository with an Authored PR or a Review inbox
+  // PR that declares one stunt groups by.
   issueTrackers: Record<string, IssueTracker>;
   // The links of each Local Markdown repository's Authored PRs, and of each
   // GitHub repository's Authored PRs and Review inbox PRs, to Features.
@@ -30,7 +30,14 @@ export type State = CheckedPRs & {
 // An Authored PR as a state saved while Pending review existed holds it.
 type SavedPR = AuthoredPR & { pendingReview?: unknown }
 
-const EMPTY: State = { authoredPRs: [], reviewInbox: [], announced: [], issueTrackers: {}, featureLinks: {} }
+const EMPTY: State = {
+  authoredPRs: [],
+  reviewInbox: [],
+  reviewedPRs: [],
+  announced: [],
+  issueTrackers: {},
+  featureLinks: {},
+}
 
 export function defaultDataDir (home: string): string {
   return path.join(home, '.local', 'share', 'stunt')
@@ -47,14 +54,14 @@ export function openStore (dataDir: string) {
   async function load (): Promise<State> {
     const text = await ifExists(readFile(statePath, 'utf8'))
     if (text === undefined) return EMPTY
-    // A state saved before the Review inbox, announced Review requests, Issue
-    // trackers, or Feature links existed has none, and its Authored PRs have
-    // no CI status if saved before CI statuses existed. One saved before
-    // announced reviews existed has no record of them, left unset. One saved
-    // while Tasks existed holds Tasks and a Baseline, which are left out. One
-    // saved while Assigned PRs existed holds its PRs as Assigned PRs, each
-    // with Pending review, which is left out. One saved before branches were
-    // read has PRs with none.
+    // A state saved before the Review inbox, Reviewed PRs, announced Review
+    // requests, Issue trackers, or Feature links existed has none, and its
+    // Authored PRs have no CI status or merge conflict if saved before those
+    // were read. One saved before announced reviews existed has no record of
+    // them, left unset. One saved while Tasks existed holds Tasks and a
+    // Baseline, which are left out. One saved while Assigned PRs existed holds
+    // its PRs as Assigned PRs, each with Pending review, which is left out. One
+    // saved before branches were read has PRs with none.
     const {
       tasks: _tasks,
       baseline: _baseline,
@@ -72,6 +79,7 @@ export function openStore (dataDir: string) {
       authoredPRs: prs.map(({ pendingReview: _pendingReview, ...pr }) => ({
         ...pr,
         ciStatus: pr.ciStatus ?? null,
+        mergeConflict: pr.mergeConflict ?? null,
         branches: pr.branches ?? null,
       })),
       reviewInbox: state.reviewInbox.map((pr) => ({ ...pr, branches: pr.branches ?? null })),
