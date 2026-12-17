@@ -490,6 +490,21 @@ async function modelOf (response: unknown) {
   return reference.pageModel()
 }
 
+// `model` with the row of Authored PR `number` saying that a review is also
+// requested from someone the token may not read.
+function withUnreadableRequest<M extends { repositories: { authoredPRs: { prs: { number: number }[] }[] }[] }> (
+  model: M,
+  number: number
+): M {
+  const changed = structuredClone(model)
+  for (const { authoredPRs } of changed.repositories) {
+    for (const { prs } of authoredPRs) {
+      for (const pr of prs) if (pr.number === number) Object.assign(pr, { unreadableRequest: true })
+    }
+  }
+  return changed
+}
+
 // Authored PR rows grouped as a repository with no Feature shows them: all
 // under Unfiled.
 function unfiled<Row> (...prs: Row[]) {
@@ -580,6 +595,7 @@ const ALL_AUTHORED = {
           reviewers: [{ reviewer: 'user-2', state: 'changes requested' }],
           reviews: [{ reviewer: 'user-2', state: 'changes requested', submittedAgo: '2 months ago' }],
           pendingReviewers: [],
+          unreadableRequest: false,
           ciStatus: null,
           depth: 0,
         }
@@ -603,6 +619,7 @@ const ALL_AUTHORED = {
           reviewers: [{ reviewer: 'user-2', state: 'commented' }],
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: '1 day ago' }],
           pendingReviewers: [],
+          unreadableRequest: false,
           ciStatus: null,
           depth: 0,
         },
@@ -618,6 +635,7 @@ const ALL_AUTHORED = {
           reviewers: [{ reviewer: 'user-2', state: 'pending' }],
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: '2 days ago' }],
           pendingReviewers: ['user-2'],
+          unreadableRequest: false,
           ciStatus: null,
           depth: 0,
         },
@@ -639,6 +657,7 @@ const ALL_AUTHORED = {
             { reviewer: 'user-3', state: 'approved', submittedAgo: '1 month ago' },
           ],
           pendingReviewers: [],
+          unreadableRequest: false,
           ciStatus: null,
           depth: 0,
         }
@@ -663,6 +682,7 @@ const ALL_AUTHORED = {
           reviewers: [],
           reviews: [],
           pendingReviewers: [],
+          unreadableRequest: false,
           ciStatus: null,
           depth: 0,
         }
@@ -688,6 +708,7 @@ const ALL_AUTHORED = {
           reviewers: [{ reviewer: 'user-2', state: 'commented' }],
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: 'just now' }],
           pendingReviewers: [],
+          unreadableRequest: false,
           ciStatus: null,
           depth: 0,
         },
@@ -703,6 +724,7 @@ const ALL_AUTHORED = {
           reviewers: [{ reviewer: 'user-2', state: 'commented' }],
           reviews: [{ reviewer: 'user-2', state: 'commented', submittedAgo: 'just now' }],
           pendingReviewers: [],
+          unreadableRequest: false,
           ciStatus: null,
           depth: 0,
         },
@@ -718,6 +740,7 @@ const ALL_AUTHORED = {
           reviewers: [{ reviewer: 'user-2', state: 'approved' }],
           reviews: [{ reviewer: 'user-2', state: 'approved', submittedAgo: '21 hours ago' }],
           pendingReviewers: [],
+          unreadableRequest: false,
           ciStatus: null,
           depth: 0,
         }
@@ -872,7 +895,8 @@ describe('a check', () => {
 
     const model = await modelOf({ ...response, errors })
 
-    expect(model).toEqual(await modelOf(without))
+    const expected = await modelOf(without)
+    expect(model).toEqual(key === 'authored' ? withUnreadableRequest(expected, pr) : expected)
     const numbers = model.repositories.flatMap((repository) =>
       [...repository.authoredPRs, ...repository.reviewInbox].flatMap((group) => group.prs.map((row) => row.number))
     )
@@ -1156,7 +1180,7 @@ describe('a PR check', () => {
       refusing(asked(authoredNode(10420, withTeam(null))), 'reviewRequests', 'nodes', 0, 'requestedReviewer')
     ).checkPR({ repository: 'owner-1/repo-2', number: 10420 })
 
-    expect(await app.pageModel()).toEqual(ALL_AUTHORED)
+    expect(await app.pageModel()).toEqual(withUnreadableRequest(ALL_AUTHORED, 10420))
   })
 
   it('keeps its PR when the token may not read the default branch of its repository', async () => {
@@ -1359,6 +1383,22 @@ describe('an Authored PR row', () => {
     })
 
     expect((await rowOf(response, 10412)).pendingReviewers).toEqual(['user-2', 'owner-1/team-1'])
+  })
+
+  it.each<[string, string[]]>([
+    ['alone', []],
+    ['beside someone it may', ['user-2']],
+  ])('says a review is still requested from someone the token may not read, %s', async (_, named) => {
+    const response = withPR(10412, (pr) => {
+      pr.reviewRequests.nodes = [
+        { requestedReviewer: null },
+        ...named.map((login) => ({ requestedReviewer: { __typename: 'User', login } })),
+      ] as RecordedPR['reviewRequests']['nodes']
+    })
+
+    const row = await rowOf(response, 10412)
+    expect(row.unreadableRequest).toBe(true)
+    expect(row.pendingReviewers).toEqual(named)
   })
 
   it('shows its reviewers, never a Pending review, whoever a review is requested from', async () => {

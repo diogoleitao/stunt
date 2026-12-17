@@ -19,9 +19,9 @@ export type AuthoredPRRow = {
   draft: boolean;
   reviewStatus: ReviewStatus;
   // Where each reviewer stands: their standing verdict or comment, most
-  // recent first, then everyone a review is still requested from, as GitHub
-  // lists them. A reviewer still requested is pending whatever they said
-  // before, and a dismissed verdict stands for no one.
+  // recent first, then everyone in `pendingReviewers`, as GitHub lists them. A
+  // reviewer still requested is pending whatever they said before, and a
+  // dismissed verdict stands for no one.
   reviewers: ReviewerRow[];
   updatedAgo: string;
   // When it was last updated, which the Updated column sorts by.
@@ -30,6 +30,9 @@ export type AuthoredPRRow = {
   reviews: ReviewRow[];
   // Who a review is still requested from: user logins and team slugs.
   pendingReviewers: string[];
+  // Whether a review is also still requested from someone the token may not
+  // read, whom `reviewers` and `pendingReviewers` leave out.
+  unreadableRequest: boolean;
   // Its CI status, null when nothing is reported on its latest commit or the
   // token may not read it.
   ciStatus: CIStatus | null;
@@ -198,6 +201,7 @@ function authoredPRRow (pr: AuthoredPR, now: Date): Omit<AuthoredPRRow, 'depth'>
       submittedAgo: timeAgo(review.submittedAt, now),
     })),
     pendingReviewers: pr.pendingReviewers,
+    unreadableRequest: pr.unreadableRequest,
     ciStatus: pr.ciStatus,
   }
 }
@@ -331,7 +335,6 @@ export function pageModel (state: State, now: Date): PageModel {
         ...authoredPRRow(pr, now),
         repository: pr.repository,
         mergeConflict: pr.mergeConflict === true,
-        unreadableRequest: pr.unreadableRequest,
       })),
       reviewInbox: state.reviewInbox,
       reviewedPRs: state.reviewedPRs,

@@ -137,6 +137,7 @@ function Reviewers ({ pr }: { pr: AuthoredPRRow }) {
       {pr.reviewers.map(({ reviewer, state }) => (
         <Badge key={reviewer} className={STATE_STYLES[state]} state={state}>{reviewer}</Badge>
       ))}
+      {pr.unreadableRequest && <Badge className={STATE_STYLES.pending} state='pending'>a reviewer</Badge>}
     </div>
   )
 }
@@ -164,7 +165,7 @@ function ReviewDetail ({ pr }: { pr: AuthoredPRRow }) {
       </div>
       <div className='flex flex-col gap-1.5'>
         <h3 className='text-xs font-medium uppercase tracking-wide text-muted-foreground'>Waiting on</h3>
-        {pr.pendingReviewers.length === 0
+        {pr.pendingReviewers.length === 0 && !pr.unreadableRequest
           ? (
               <p className='text-muted-foreground'>No one else requested.</p>
             )
@@ -175,6 +176,7 @@ function ReviewDetail ({ pr }: { pr: AuthoredPRRow }) {
                     {reviewer}
                   </li>
                 ))}
+                {pr.unreadableRequest && <li className='text-muted-foreground'>A reviewer stunt cannot name</li>}
               </ul>
             )}
       </div>

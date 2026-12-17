@@ -24,6 +24,7 @@ function authored (number: number, updatedAt: string, depth = 0): AuthoredPRRow 
     updatedAt,
     reviews: [],
     pendingReviewers: [],
+    unreadableRequest: false,
     ciStatus: null,
     depth,
   }

@@ -53,8 +53,6 @@ export type Dashboard = {
 export type DashboardAuthoredPR = Omit<AuthoredPRRow, 'depth'> & {
   repository: string;
   mergeConflict: boolean;
-  // Whether a review is also requested from someone the token may not read.
-  unreadableRequest: boolean;
 }
 
 // A PR with its repository and the column it is in.
