@@ -3,6 +3,7 @@ import type { AuthoredPR, CIStatus, Review } from '../github/prs.ts'
 import type { FeatureLink } from './features.ts'
 import type { IssueTracker } from './issue-trackers.ts'
 import { requestTime } from './request-time.ts'
+import { parentPRs, type Stack, type StackablePR, stacksOf } from './stacks.ts'
 
 export type { CIStatus }
 
@@ -30,6 +31,8 @@ export type AuthoredPRRow = {
   // Its CI status, null when nothing is reported on its latest commit or the
   // token may not read it.
   ciStatus: CIStatus | null;
+  // How many levels it is nested under a top-level PR, which is at 0.
+  depth: number;
 }
 
 // A Feature as its group's heading shows it: its name and its issue, null for
@@ -39,7 +42,10 @@ export type FeatureHeading = {
   issue: { url: string; number: number } | null;
 }
 
-// PRs under the Feature they ship, or under Unfiled when the Feature is null.
+// PRs under the Feature they ship, or under Unfiled when the Feature is null. A
+// Stacked PR nested under its Parent PR comes after it, one level deeper,
+// before the next PR at the Parent PR's level, and is in its group whatever
+// Feature it ships itself.
 export type FeatureGroup<Row> = {
   feature: FeatureHeading | null;
   prs: Row[];
@@ -79,6 +85,8 @@ export type ReviewInboxRow = {
   request: { by: string; ago: string; waitingSince: string } | null;
   // The viewer had already reviewed the PR before this request.
   reRequest: boolean;
+  // How many levels it is nested under a top-level PR, which is at 0.
+  depth: number;
 }
 
 export type RepositoryModel = {
@@ -91,11 +99,14 @@ export type RepositoryModel = {
   // Grouped by Feature: Unfiled first, its PRs most recently updated first,
   // then the Features by name, ignoring case, numbers in it by value, those of
   // one name with the most recently updated PR first, each Feature's PRs in
-  // Ticket order.
+  // Ticket order. The order within a group is that of its top-level PRs, each
+  // followed by the PRs stacked on it, those with the same Parent PR by number.
+  // A Stacked PR whose Parent PR is not an Authored PR is top-level.
   authoredPRs: AuthoredPRGroup[];
   // Grouped by Feature in a GitHub repository, as Authored PRs are, and all
   // Unfiled elsewhere. Unfiled, and PRs a Feature's Ticket order leaves
-  // tied, oldest request first.
+  // tied, oldest request first. Stacked PRs are placed as among Authored PRs,
+  // top-level when their Parent PR is not in the Review inbox.
   reviewInbox: ReviewInboxGroup[];
 }
 
@@ -184,7 +195,7 @@ function reviewerRows (pr: AuthoredPR, latestFirst: Review[]): ReviewerRow[] {
   return [...reviewed, ...pr.pendingReviewers.map((reviewer) => ({ reviewer, state: 'pending' as const }))]
 }
 
-function authoredPRRow (pr: AuthoredPR, now: Date): AuthoredPRRow {
+function authoredPRRow (pr: AuthoredPR, depth: number, now: Date): AuthoredPRRow {
   const reviews = standingReviews(pr)
   const latestFirst = reviews.toSorted((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))
   return {
@@ -204,6 +215,7 @@ function authoredPRRow (pr: AuthoredPR, now: Date): AuthoredPRRow {
     })),
     pendingReviewers: pr.pendingReviewers,
     ciStatus: pr.ciStatus,
+    depth,
   }
 }
 
@@ -222,43 +234,50 @@ function featureIssue (featureId: string): FeatureHeading['issue'] {
   return number === undefined ? null : { url: featureId, number: Number(number) }
 }
 
-// `prs` under the Feature whose Ticket `links` them, the Features by name, in
-// `FEATURE_NAMES` order, those of one name with the most recently updated PR
-// first, each Feature's PRs in Ticket order, those not among its Tickets last.
-// The PRs no Ticket links are Unfiled, first. PRs Ticket order leaves tied,
-// and Unfiled PRs, are in `order`.
-function featureGroups<PR extends { number: number; updatedAt: string }, Row> (
+// `prs`, one tab's, under the Feature whose Ticket `links` them, the Features
+// by name, in `FEATURE_NAMES` order, those of one name with the most recently
+// updated PR first, each Feature's PRs in Ticket order, those not among its
+// Tickets last. The PRs no Ticket links are Unfiled, first. PRs Ticket order
+// leaves tied, and Unfiled PRs, are in `order`. All of this places top-level
+// PRs: a Stacked PR whose Parent PR, in `parents`, is among `prs` follows it in
+// its group, whatever links the Stacked PR itself, and counts there as one of
+// the group's PRs when the most recently updated is looked for.
+function featureGroups<PR extends StackablePR & { updatedAt: string }, Row> (
   prs: PR[],
+  parents: Map<number, number>,
   links: FeatureLink[],
   order: (a: PR, b: PR) => number,
-  row: (pr: PR) => Row
+  row: (pr: PR, depth: number) => Row
 ): FeatureGroup<Row>[] {
   const linked = new Map(links.map((link) => [link.number, link]))
-  const ticketOrder = (pr: PR) => linked.get(pr.number)?.ticketOrder ?? Number.POSITIVE_INFINITY
-  const lastUpdated = (prs: PR[]) => Math.max(...prs.map((pr) => Date.parse(pr.updatedAt)))
-  const features = new Map<string, { heading: FeatureHeading; prs: PR[] }>()
-  const unfiled: PR[] = []
-  for (const pr of prs) {
-    const link = linked.get(pr.number)
-    if (link === undefined) unfiled.push(pr)
+  const ticketOrder = ({ top }: Stack<PR>) => linked.get(top.number)?.ticketOrder ?? Number.POSITIVE_INFINITY
+  const topOrder = (a: Stack<PR>, b: Stack<PR>) => order(a.top, b.top)
+  const lastUpdated = (stacks: Stack<PR>[]) =>
+    Math.max(...stacks.flatMap(({ prs }) => prs.map(({ pr }) => Date.parse(pr.updatedAt))))
+  const rows = (stacks: Stack<PR>[]) => stacks.flatMap(({ prs }) => prs.map(({ pr, depth }) => row(pr, depth)))
+  const features = new Map<string, { heading: FeatureHeading; stacks: Stack<PR>[] }>()
+  const unfiled: Stack<PR>[] = []
+  for (const stack of stacksOf(prs, parents)) {
+    const link = linked.get(stack.top.number)
+    if (link === undefined) unfiled.push(stack)
     else {
       const feature = features.get(link.featureId) ?? {
         heading: { name: link.featureName, issue: featureIssue(link.featureId) },
-        prs: [],
+        stacks: [],
       }
-      features.set(link.featureId, { ...feature, prs: [...feature.prs, pr] })
+      features.set(link.featureId, { ...feature, stacks: [...feature.stacks, stack] })
     }
   }
   const groups = [...features.values()]
     .toSorted(
-      (a, b) => FEATURE_NAMES.compare(a.heading.name, b.heading.name) || lastUpdated(b.prs) - lastUpdated(a.prs)
+      (a, b) => FEATURE_NAMES.compare(a.heading.name, b.heading.name) || lastUpdated(b.stacks) - lastUpdated(a.stacks)
     )
-    .map(({ heading, prs }) => ({
+    .map(({ heading, stacks }) => ({
       feature: heading,
       // Infinity minus Infinity is NaN, which leaves two PRs to `order`.
-      prs: prs.toSorted((a, b) => ticketOrder(a) - ticketOrder(b) || order(a, b)).map(row),
+      prs: rows(stacks.toSorted((a, b) => ticketOrder(a) - ticketOrder(b) || topOrder(a, b))),
     }))
-  return unfiled.length === 0 ? groups : [{ feature: null, prs: unfiled.toSorted(order).map(row) }, ...groups]
+  return unfiled.length === 0 ? groups : [{ feature: null, prs: rows(unfiled.toSorted(topOrder)) }, ...groups]
 }
 
 // `repositories`, in order, under their owners, owners by name.
@@ -282,22 +301,26 @@ export function pageModel (state: State, now: Date): PageModel {
     const reviewInbox = state.reviewInbox.filter((pr) => pr.repository === name)
     const issueTracker = state.issueTrackers[name] ?? null
     const links = state.featureLinks[name] ?? []
+    // Among both tabs' PRs, so a PR's Parent PR is the same on either tab.
+    const parents = parentPRs([...authoredPRs, ...reviewInbox])
     return {
       name,
       issueTracker,
       counts: { authoredPRs: authoredPRs.length, reviewInbox: reviewInbox.length },
       authoredPRs: featureGroups(
         authoredPRs,
+        parents,
         links,
         (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
-        (pr) => authoredPRRow(pr, now)
+        (pr, depth) => authoredPRRow(pr, depth, now)
       ),
       // Only a GitHub repository groups its Review inbox by Feature.
       reviewInbox: featureGroups(
         reviewInbox,
+        parents,
         issueTracker === 'GitHub' ? links : [],
         (a, b) => requestTime(a) - requestTime(b),
-        (pr) => ({
+        (pr, depth) => ({
           number: pr.number,
           title: pr.title,
           url: pr.url,
@@ -311,6 +334,7 @@ export function pageModel (state: State, now: Date): PageModel {
                   waitingSince: pr.request.waitingSince,
                 },
           reRequest: pr.reRequest,
+          depth,
         })
       ),
     }

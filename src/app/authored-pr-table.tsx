@@ -17,6 +17,7 @@ import { Badge } from './badge.tsx'
 import { FeatureGroups } from './feature-groups.tsx'
 import { SortableHead } from './sortable-head.tsx'
 import { type AuthoredPRColumn, nextSort, type Sort, sortedAuthoredPRs } from './sorted-groups.ts'
+import { StackIndent } from './stack-indent.tsx'
 
 const STATE_STYLES: Record<ReviewStatus | ReviewRow['state'] | ReviewerRow['state'], string> = {
   'review required': 'border-border text-muted-foreground',
@@ -28,9 +29,10 @@ const STATE_STYLES: Record<ReviewStatus | ReviewRow['state'] | ReviewerRow['stat
 }
 
 // A repository's Authored PRs, under their Feature headings, sorted within
-// them by PR or Updated when that heading is clicked. The colour of a
-// reviewer's badge in a row shows where they stand. Opening a row shows each
-// reviewer's latest review and who a review is still requested from.
+// them by PR or Updated when that heading is clicked, each Stacked PR indented
+// under its Parent PR. The colour of a reviewer's badge in a row shows where
+// they stand. Opening a row shows each reviewer's latest review and who a
+// review is still requested from.
 export function AuthoredPRTable ({ groups }: { groups: AuthoredPRGroup[] }) {
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set())
   const [sort, setSort] = useState<Sort<AuthoredPRColumn>>(null)
@@ -91,6 +93,7 @@ export function AuthoredPRTable ({ groups }: { groups: AuthoredPRGroup[] }) {
                 </TableCell>
                 <TableCell className='max-w-0 w-full'>
                   <div className='flex items-center gap-2'>
+                    <StackIndent depth={pr.depth} />
                     <a
                       href={pr.url}
                       target='_blank'

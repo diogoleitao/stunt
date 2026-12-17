@@ -53,7 +53,8 @@ export function openStore (dataDir: string) {
     // announced reviews existed has no record of them, left unset. One saved
     // while Tasks existed holds Tasks and a Baseline, which are left out. One
     // saved while Assigned PRs existed holds its PRs as Assigned PRs, each
-    // with Pending review, which is left out.
+    // with Pending review, which is left out. One saved before branches were
+    // read has PRs with none.
     const {
       tasks: _tasks,
       baseline: _baseline,
@@ -68,7 +69,12 @@ export function openStore (dataDir: string) {
     const prs: SavedPR[] = stored.authoredPRs ?? assignedPRs ?? []
     return {
       ...state,
-      authoredPRs: prs.map(({ pendingReview: _pendingReview, ...pr }) => ({ ...pr, ciStatus: pr.ciStatus ?? null })),
+      authoredPRs: prs.map(({ pendingReview: _pendingReview, ...pr }) => ({
+        ...pr,
+        ciStatus: pr.ciStatus ?? null,
+        branches: pr.branches ?? null,
+      })),
+      reviewInbox: state.reviewInbox.map((pr) => ({ ...pr, branches: pr.branches ?? null })),
     }
   }
 
