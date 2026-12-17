@@ -18,6 +18,10 @@ _Avoid_: Review assignment
 The open PRs with a Review request you have not yet acted on by submitting a review.
 _Avoid_: Review queue, to-review list
 
+**Reviewed PR**:
+An open PR someone else authored where your standing review is changes requested or a comment, and no Review request is pending for you.
+_Avoid_: Involved PR, participated PR
+
 **Review status**:
 A PR's overall review state: review required, approved, or changes requested.
 _Avoid_: Review decision, approval state
@@ -33,6 +37,22 @@ _Avoid_: Child PR, dependent PR
 **Parent PR**:
 The open PR a Stacked PR is stacked on. It can be a Stacked PR itself, and several PRs can be stacked on it. A PR from the repository's default branch, such as a release, is never one.
 _Avoid_: Base PR, upstream PR
+
+### Dashboard
+
+The dashboard's columns. Each PR that is not a draft is in at most one. An Authored PR that fits more than one is in Needs attention when it has changes requested, failing CI, or a merge conflict, else in To merge when it is approved, else in Needs attention.
+
+**Needs attention**:
+The PRs whose next step is yours: your Review inbox, and your Authored PRs that have feedback, failing CI, a merge conflict, or no one requested to review them.
+_Avoid_: Your turn, action needed
+
+**Waiting on others**:
+The PRs whose next step is someone else's: your Authored PRs with a review still pending and no feedback, and your Reviewed PRs.
+_Avoid_: Blocked, their turn
+
+**To merge**:
+Your approved Authored PRs with no changes requested, failing CI, or merge conflict.
+_Avoid_: Ready to merge, mergeable
 
 ### Features
 
@@ -61,7 +81,7 @@ _Avoid_: Alert, ping
 ### Checks
 
 **Check**:
-One look at GitHub and the local clones for your Authored PRs, your Review inbox, each repository's Issue tracker, and the Features its PRs ship, across every repository. stunt runs one every `checkIntervalSeconds`, timed from the end of the last, and at once when you ask for one.
+One look at GitHub and the local clones for your Authored PRs, your Review inbox, your Reviewed PRs, each repository's Issue tracker, and the Features its PRs ship, across every repository. stunt runs one every `checkIntervalSeconds`, timed from the end of the last, and at once when you ask for one.
 _Avoid_: Sync, refresh, poll, full check
 
 **Repository check**:

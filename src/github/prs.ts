@@ -15,11 +15,17 @@ export type AuthoredPR = {
   reviews: Review[];
   // Who a review is still requested from: user logins and team slugs.
   pendingReviewers: string[];
+  // Whether a review is also still requested from someone the token may not
+  // read, such as a team, whom `pendingReviewers` leaves out.
+  unreadableRequest: boolean;
   // The issue its body names as its Ticket, null when it names none.
   ticket: number | null;
   // Its CI status, null when nothing is reported on its latest commit or the
   // token may not read it.
   ciStatus: CIStatus | null;
+  // Whether it has a merge conflict, by GitHub's last answer. Null when
+  // GitHub has not worked it out.
+  mergeConflict: boolean | null;
   // Null when saved by a check that did not read them.
   branches: Branches | null;
 }
@@ -53,6 +59,19 @@ export type ReviewInboxPR = {
   branches: Branches | null;
 }
 
+// An open PR someone else authored, drafts included, where the viewer's
+// standing review is changes requested or a comment, with no direct Review
+// request pending for the viewer.
+export type ReviewedPR = {
+  repository: string;
+  number: number;
+  title: string;
+  url: string;
+  author: string;
+  draft: boolean;
+  updatedAt: string;
+}
+
 export type ReviewDecision = 'REVIEW_REQUIRED' | 'APPROVED' | 'CHANGES_REQUESTED'
 
 export type Review = {
@@ -71,15 +90,30 @@ const PAGE_SIZE = 100
 export type PRRef = { repository: string; number: number }
 
 // The searches of one check: every open PR the viewer authored, drafts
-// included, whoever is assigned to it, and every open PR with a Review
-// request for the viewer.
+// included, whoever is assigned to it, every open PR with a Review request
+// for the viewer, and every open PR of someone else's the viewer reviewed.
 const AUTHORED_SEARCH = 'is:pr is:open author:@me'
 const INBOX_SEARCH = 'is:pr is:open user-review-requested:@me'
+const REVIEWED_SEARCH = 'is:pr is:open reviewed-by:@me -author:@me'
 
-// What is read of a PR: `PR` for an Authored PR, and `InboxPR`, which adds its
-// Review request events, for a Review inbox PR.
-const PR_FRAGMENTS = `fragment InboxPR on PullRequest {
-  ...PR
+// What is read of a PR: `AuthoredPR` for an Authored PR, `InboxPR`, with its
+// Review request events, for a Review inbox PR, and `PR` alone for a Reviewed
+// PR. `GroupedPR` is what the first two share.
+const PR_FRAGMENTS = `fragment AuthoredPR on PullRequest {
+  ...GroupedPR
+  reviewDecision
+  mergeable
+  commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup { state }
+      }
+    }
+  }
+}
+
+fragment InboxPR on PullRequest {
+  ...GroupedPR
   timelineItems(last: 100, itemTypes: [REVIEW_REQUESTED_EVENT]) {
     nodes {
       ... on ReviewRequestedEvent {
@@ -100,6 +134,15 @@ const PR_FRAGMENTS = `fragment InboxPR on PullRequest {
   }
 }
 
+fragment GroupedPR on PullRequest {
+  ...PR
+  body
+  repository { defaultBranchRef { name } }
+  baseRefName
+  headRefName
+  isCrossRepository
+}
+
 fragment PR on PullRequest {
   number
   state
@@ -107,23 +150,8 @@ fragment PR on PullRequest {
   title
   url
   updatedAt
-  body
   author { login }
-  repository {
-    nameWithOwner
-    defaultBranchRef { name }
-  }
-  baseRefName
-  headRefName
-  isCrossRepository
-  reviewDecision
-  commits(last: 1) {
-    nodes {
-      commit {
-        statusCheckRollup { state }
-      }
-    }
-  }
+  repository { nameWithOwner }
   reviews(last: 100) {
     nodes {
       id
@@ -143,16 +171,17 @@ fragment PR on PullRequest {
   }
 }`
 
-// One check: the viewer and both searches. The search index lags behind
+// One check: the viewer and every search. The search index lags behind
 // merges, closes, and withdrawn requests, so each PR's own state and pending
 // requests are fetched too. A page that overflows is followed by querying
-// only its own search.
-const CHECK_QUERY = `query Check($first: Int!, $authored: Boolean!, $authoredSearch: String!, $authoredAfter: String, $inbox: Boolean!, $inboxSearch: String!, $inboxAfter: String) {
+// only its own search. Review threads are not asked for: those of every
+// reviewed PR would spend GitHub's hourly rate limit in minutes.
+const CHECK_QUERY = `query Check($first: Int!, $authored: Boolean!, $authoredSearch: String!, $authoredAfter: String, $inbox: Boolean!, $inboxSearch: String!, $inboxAfter: String, $reviewed: Boolean!, $reviewedSearch: String!, $reviewedAfter: String) {
   viewer { login }
   authored: search(query: $authoredSearch, type: ISSUE, first: $first, after: $authoredAfter) @include(if: $authored) {
     pageInfo { hasNextPage endCursor }
     nodes {
-      ... on PullRequest { ...PR }
+      ... on PullRequest { ...AuthoredPR }
     }
   }
   inbox: search(query: $inboxSearch, type: ISSUE, first: $first, after: $inboxAfter) @include(if: $inbox) {
@@ -161,15 +190,22 @@ const CHECK_QUERY = `query Check($first: Int!, $authored: Boolean!, $authoredSea
       ... on PullRequest { ...InboxPR }
     }
   }
+  reviewed: search(query: $reviewedSearch, type: ISSUE, first: $first, after: $reviewedAfter) @include(if: $reviewed) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest { ...PR }
+    }
+  }
 }
 
 ${PR_FRAGMENTS}`
 
-// One PR check: the viewer and the PR.
+// One PR check: the viewer and the PR, with all that is read of any PR, since
+// whose it is is not known yet.
 const PR_QUERY = `query PR($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) { ...InboxPR }
+    pullRequest(number: $number) { ...AuthoredPR ...InboxPR }
   }
 }
 
@@ -184,6 +220,7 @@ type ReviewNode =
   | { id: string; state: Review['state']; submittedAt: string; author: { login: string } | null }
   | { id: string; state: 'PENDING'; submittedAt: null; author: { login: string } | null }
 
+// What every search asks of a PR.
 type PRNode = {
   number: number;
   state: 'OPEN' | 'CLOSED' | 'MERGED';
@@ -191,21 +228,33 @@ type PRNode = {
   title: string;
   url: string;
   updatedAt: string;
-  body: string;
   author: { login: string } | null;
+  repository: { nameWithOwner: string };
+  reviews: { nodes: ReviewNode[] };
+  reviewRequests: { nodes: { requestedReviewer: RequestedReviewer }[] };
+}
+
+// A PR a repository page shows, with what places it there: the body naming
+// its Ticket, and its branches.
+type GroupedNode = PRNode & {
+  body: string;
   // Its default branch is null when the token may not read it.
-  repository: { nameWithOwner: string; defaultBranchRef: { name: string } | null };
+  repository: { defaultBranchRef: { name: string } | null };
   baseRefName: string;
   headRefName: string;
   // Whether the head branch is in a fork.
   isCrossRepository: boolean;
+}
+
+type AuthoredNode = GroupedNode & {
   reviewDecision: ReviewDecision | null;
+  // GitHub works out merge conflicts on demand, and answers UNKNOWN until it
+  // has.
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
   // The latest commit, with the combined state of every CI run and commit
   // status on it, null when none is reported. Either is null when the token
   // may not read it.
   commits: { nodes: ({ commit: { statusCheckRollup: { state: RollupState } | null } } | null)[] };
-  reviews: { nodes: ReviewNode[] };
-  reviewRequests: { nodes: { requestedReviewer: RequestedReviewer }[] };
 }
 
 type RollupState = 'SUCCESS' | 'PENDING' | 'EXPECTED' | 'FAILURE' | 'ERROR'
@@ -220,12 +269,12 @@ const CI_STATUSES = {
 
 // The CI status of a PR's latest commit, null when nothing is reported on it
 // or the token may not read it.
-function ciStatus (node: PRNode): CIStatus | null {
+function ciStatus (node: AuthoredNode): CIStatus | null {
   const rollup = node.commits.nodes.at(-1)?.commit.statusCheckRollup
   return rollup == null ? null : CI_STATUSES[rollup.state]
 }
 
-type InboxNode = PRNode & {
+type InboxNode = GroupedNode & {
   timelineItems: {
     nodes: { createdAt: string; actor: { login: string } | null; requestedReviewer: RequestedReviewer }[];
   };
@@ -241,13 +290,19 @@ type SearchPage<Node> = {
 
 type CheckData = {
   viewer: { login: string };
-  authored?: SearchPage<PRNode>;
+  authored?: SearchPage<AuthoredNode>;
   inbox?: SearchPage<InboxNode>;
+  reviewed?: SearchPage<PRNode>;
+}
+
+// Whether `key`, the start of an error's path, is one of a check's searches.
+function isSearch (key: string | number | undefined): boolean {
+  return key === 'authored' || key === 'inbox' || key === 'reviewed'
 }
 
 type PRData = {
   viewer: { login: string };
-  repository: { pullRequest: InboxNode | null } | null;
+  repository: { pullRequest: (AuthoredNode & InboxNode) | null } | null;
 }
 
 // Whether GitHub refused to let the token read a PR's latest commit or the CI
@@ -263,7 +318,7 @@ function isSearchedPRForbidden (error: GraphQLError): boolean {
   return (
     error.type === 'FORBIDDEN' &&
     path.length === 3 &&
-    (path[0] === 'authored' || path[0] === 'inbox') &&
+    isSearch(path[0]) &&
     path[1] === 'nodes' &&
     typeof path[2] === 'number'
   )
@@ -276,7 +331,7 @@ function isRequestedReviewerForbidden (error: GraphQLError): boolean {
   const path = error.path ?? []
   return (
     error.type === 'FORBIDDEN' &&
-    (path[0] === 'authored' || path[0] === 'inbox' || path[0] === 'repository') &&
+    (isSearch(path[0]) || path[0] === 'repository') &&
     path.at(-1) === 'requestedReviewer'
   )
 }
@@ -361,12 +416,12 @@ function submittedReviews (node: PRNode): Review[] {
 const TICKET_LINE = /^(?:Closes|Part of) #(\d+)\b/im
 
 // The issue a PR's body names as its Ticket, by its first Ticket line.
-function ticket (node: PRNode): number | null {
+function ticket (node: GroupedNode): number | null {
   const number = TICKET_LINE.exec(node.body)?.[1]
   return number === undefined ? null : Number(number)
 }
 
-function branches (node: PRNode): Branches {
+function branches (node: GroupedNode): Branches {
   return {
     base: node.baseRefName,
     head: node.headRefName,
@@ -375,7 +430,7 @@ function branches (node: PRNode): Branches {
   }
 }
 
-function authoredPR (node: PRNode): AuthoredPR {
+function authoredPR (node: AuthoredNode): AuthoredPR {
   return {
     repository: node.repository.nameWithOwner,
     number: node.number,
@@ -391,8 +446,10 @@ function authoredPR (node: PRNode): AuthoredPR {
       if (reviewer === null) return []
       return [reviewer.__typename === 'Team' ? reviewer.combinedSlug : reviewer.login]
     }),
+    unreadableRequest: node.reviewRequests.nodes.some(({ requestedReviewer }) => requestedReviewer === null),
     ticket: ticket(node),
     ciStatus: ciStatus(node),
+    mergeConflict: node.mergeable === 'UNKNOWN' ? null : node.mergeable === 'CONFLICTING',
     branches: branches(node),
   }
 }
@@ -450,10 +507,52 @@ function reviewInboxPR (node: InboxNode, viewer: string): ReviewInboxPR | undefi
   }
 }
 
+// A verdict is a review that approves or requests changes.
+function isVerdict (review: Review): boolean {
+  return review.state === 'APPROVED' || review.state === 'CHANGES_REQUESTED'
+}
+
+// Each reviewer's standing review among a PR's `reviews`, oldest first, the
+// PR's author left out: their latest review, except that a comment never
+// replaces a verdict. A dismissed verdict is no longer one, and GitHub keeps
+// its submission time, so a comment after it stands whether it came before or
+// after the dismissal.
+export function standingReviews ({ author, reviews }: { author: string; reviews: Review[] }): Review[] {
+  const standing = new Map<string, Review>()
+  for (const review of reviews) {
+    if (review.author === author) continue
+    const current = standing.get(review.author)
+    if (review.state === 'COMMENTED' && current !== undefined && isVerdict(current)) continue
+    standing.set(review.author, review)
+  }
+  return [...standing.values()]
+}
+
+// The PR when it is one of the viewer's Reviewed PRs. One requested again is
+// in the Review inbox instead.
+function reviewedPR (node: PRNode, viewer: string): ReviewedPR | undefined {
+  if (isRequested(node, viewer)) return undefined
+  const author = login(node.author)
+  const standing = standingReviews({ author, reviews: submittedReviews(node) }).find(
+    (review) => review.author === viewer
+  )
+  if (standing?.state !== 'CHANGES_REQUESTED' && standing?.state !== 'COMMENTED') return undefined
+  return {
+    repository: node.repository.nameWithOwner,
+    number: node.number,
+    title: node.title,
+    url: node.url,
+    author,
+    draft: node.isDraft,
+    updatedAt: node.updatedAt,
+  }
+}
+
 // What a check saw.
 export type CheckedPRs = {
   authoredPRs: AuthoredPR[];
   reviewInbox: ReviewInboxPR[];
+  reviewedPRs: ReviewedPR[];
 }
 
 // A repository's `owner/repo`, as GitHub allows its names.
@@ -470,8 +569,8 @@ function isOpen (node: PRNode): boolean {
 }
 
 // What a PR check sees, and the viewer's login: the PR among the Authored
-// PRs, in the Review inbox, or in neither, as when it is merged, closed, or
-// not found.
+// PRs, in the Review inbox, among the Reviewed PRs, or in none, as when it is
+// merged, closed, or not found.
 export async function fetchPR (
   github: GitHubClient,
   { repository, number }: PRRef
@@ -480,13 +579,15 @@ export async function fetchPR (
   const data = viewerDataOf<PRData>(await github.graphql(PR_QUERY, { owner, name, number }), isIgnoredInPR)
   const viewer = data.viewer.login
   const node = data.repository?.pullRequest ?? null
-  if (node === null || !isOpen(node)) return { viewer, prs: { authoredPRs: [], reviewInbox: [] } }
+  if (node === null || !isOpen(node)) return { viewer, prs: { authoredPRs: [], reviewInbox: [], reviewedPRs: [] } }
   const inboxPR = reviewInboxPR(node, viewer)
+  const reviewed = reviewedPR(node, viewer)
   return {
     viewer,
     prs: {
       authoredPRs: login(node.author) === viewer ? [authoredPR(node)] : [],
       reviewInbox: inboxPR === undefined ? [] : [inboxPR],
+      reviewedPRs: reviewed === undefined ? [] : [reviewed],
     },
   }
 }
@@ -502,15 +603,18 @@ export async function fetchPRs (
     throw new Error(`not a repository name: ${JSON.stringify(repository)}`)
   }
   const within = repository === undefined ? '' : ` repo:${repository}`
-  const authored: PRNode[] = []
+  const authored: AuthoredNode[] = []
   const inbox: InboxNode[] = []
+  const reviewed: PRNode[] = []
   const authoredPaging: Paging = { more: true, after: null }
   const inboxPaging: Paging = { more: true, after: null }
+  const reviewedPaging: Paging = { more: true, after: null }
   const skipped: GraphQLError[] = []
   let viewer = ''
-  while (authoredPaging.more || inboxPaging.more) {
+  while (authoredPaging.more || inboxPaging.more || reviewedPaging.more) {
     const withAuthored = authoredPaging.more
     const withInbox = inboxPaging.more
+    const withReviewed = reviewedPaging.more
     const { data, skipped: skippedNow } = decode(
       await github.graphql(CHECK_QUERY, {
         first: PAGE_SIZE,
@@ -520,12 +624,16 @@ export async function fetchPRs (
         inbox: withInbox,
         inboxSearch: INBOX_SEARCH + within,
         inboxAfter: inboxPaging.after,
+        reviewed: withReviewed,
+        reviewedSearch: REVIEWED_SEARCH + within,
+        reviewedAfter: reviewedPaging.after,
       })
     )
     viewer = data.viewer.login
     skipped.push(...skippedNow)
     if (withAuthored) follow(authoredPaging, data.authored, authored)
     if (withInbox) follow(inboxPaging, data.inbox, inbox)
+    if (withReviewed) follow(reviewedPaging, data.reviewed, reviewed)
   }
   if (skipped.length > 0) {
     const reasons = [...new Set(skipped.map((error) => error.message))].join('; ')
@@ -540,6 +648,10 @@ export async function fetchPRs (
       reviewInbox: inbox
         .filter(isOpen)
         .map((node) => reviewInboxPR(node, viewer))
+        .filter((pr) => pr !== undefined),
+      reviewedPRs: reviewed
+        .filter(isOpen)
+        .map((node) => reviewedPR(node, viewer))
         .filter((pr) => pr !== undefined),
     },
   }

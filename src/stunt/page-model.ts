@@ -1,7 +1,9 @@
 import type { State } from '../data/store.ts'
-import type { AuthoredPR, CIStatus, Review } from '../github/prs.ts'
+import { type AuthoredPR, type CIStatus, type Review, standingReviews } from '../github/prs.ts'
+import { type Dashboard, dashboard } from './dashboard.ts'
 import type { FeatureLink } from './features.ts'
 import type { IssueTracker } from './issue-trackers.ts'
+import { latestUpdateFirst } from './latest-update.ts'
 import { requestTime } from './request-time.ts'
 import { parentPRs, type Stack, type StackablePR, stacksOf } from './stacks.ts'
 
@@ -110,7 +112,7 @@ export type RepositoryModel = {
   reviewInbox: ReviewInboxGroup[];
 }
 
-// One owner's repositories, by name, for the dashboard and the sidebar.
+// One owner's repositories, by name, for the sidebar.
 export type OwnerRow = {
   owner: string;
   repositories: Pick<RepositoryModel, 'name' | 'counts'>[];
@@ -118,7 +120,8 @@ export type OwnerRow = {
 
 export type PageModel = {
   checkedAt?: string;
-  // The repositories, by name.
+  dashboard: Dashboard;
+  // The repositories with an Authored PR or a Review inbox PR, by name.
   repositories: RepositoryModel[];
   // The repositories by owner, owners by name.
   owners: OwnerRow[];
@@ -149,26 +152,6 @@ const DECISIONS = {
   CHANGES_REQUESTED: 'changes requested',
 } as const satisfies Record<NonNullable<AuthoredPR['reviewDecision']>, ReviewStatus>
 
-// A verdict is a review that approves or requests changes.
-function isVerdict (review: Review): boolean {
-  return review.state === 'APPROVED' || review.state === 'CHANGES_REQUESTED'
-}
-
-// Each reviewer's standing review, the PR's author left out: their latest
-// review, except that a comment never replaces a verdict. A dismissed verdict
-// is no longer one, and GitHub keeps its submission time, so a comment after
-// it stands whether it came before or after the dismissal.
-function standingReviews (pr: AuthoredPR): Review[] {
-  const standing = new Map<string, Review>()
-  for (const review of pr.reviews) {
-    if (review.author === pr.author) continue
-    const current = standing.get(review.author)
-    if (review.state === 'COMMENTED' && current !== undefined && isVerdict(current)) continue
-    standing.set(review.author, review)
-  }
-  return [...standing.values()]
-}
-
 // GitHub's review decision when it reports one. Otherwise any reviewer
 // requesting changes gives changes requested, else any approval gives
 // approved, else review required.
@@ -195,7 +178,8 @@ function reviewerRows (pr: AuthoredPR, latestFirst: Review[]): ReviewerRow[] {
   return [...reviewed, ...pr.pendingReviewers.map((reviewer) => ({ reviewer, state: 'pending' as const }))]
 }
 
-function authoredPRRow (pr: AuthoredPR, depth: number, now: Date): AuthoredPRRow {
+// An Authored PR's row, without its place in a stack.
+function authoredPRRow (pr: AuthoredPR, now: Date): Omit<AuthoredPRRow, 'depth'> {
   const reviews = standingReviews(pr)
   const latestFirst = reviews.toSorted((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))
   return {
@@ -215,7 +199,6 @@ function authoredPRRow (pr: AuthoredPR, depth: number, now: Date): AuthoredPRRow
     })),
     pendingReviewers: pr.pendingReviewers,
     ciStatus: pr.ciStatus,
-    depth,
   }
 }
 
@@ -311,8 +294,8 @@ export function pageModel (state: State, now: Date): PageModel {
         authoredPRs,
         parents,
         links,
-        (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
-        (pr, depth) => authoredPRRow(pr, depth, now)
+        latestUpdateFirst,
+        (pr, depth) => ({ ...authoredPRRow(pr, now), depth })
       ),
       // Only a GitHub repository groups its Review inbox by Feature.
       reviewInbox: featureGroups(
@@ -341,5 +324,20 @@ export function pageModel (state: State, now: Date): PageModel {
   })
   repositories.sort((a, b) => a.name.localeCompare(b.name))
 
-  return { checkedAt: state.checkedAt, repositories, owners: owners(repositories) }
+  return {
+    checkedAt: state.checkedAt,
+    dashboard: dashboard({
+      authoredPRs: state.authoredPRs.map((pr) => ({
+        ...authoredPRRow(pr, now),
+        repository: pr.repository,
+        mergeConflict: pr.mergeConflict === true,
+        unreadableRequest: pr.unreadableRequest,
+      })),
+      reviewInbox: state.reviewInbox,
+      reviewedPRs: state.reviewedPRs,
+      withPage: new Set(repositories.map(({ name }) => name)),
+    }),
+    repositories,
+    owners: owners(repositories),
+  }
 }

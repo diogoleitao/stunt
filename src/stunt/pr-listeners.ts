@@ -1,5 +1,6 @@
 import { ANSWER_LIMIT_SECONDS, type Gh, ghOutput } from '../github/gh.ts'
 import type { CheckedPRs, PRRef } from '../github/prs.ts'
+import { latestUpdateFirst } from './latest-update.ts'
 import type { Clock } from './stunt.ts'
 
 const REVIEW_SUBMITTED = 'com.github.pull_request.review.submitted.v1'
@@ -57,11 +58,9 @@ type PRListener = {
 function listenersOf ({ authoredPRs, reviewInbox }: CheckedPRs): PRListener[] {
   const listener = (eventTypes: string[]) => ({ repository, number, url }: PRRef & { url: string }): PRListener =>
     ({ pr: { repository, number }, url, eventTypes, restarted: false, waiting: false, setAside: false })
-  const latestFirst = (a: { updatedAt: string }, b: { updatedAt: string }) =>
-    Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
   return [
-    ...authoredPRs.toSorted(latestFirst).map(listener(AUTHORED_EVENTS)),
-    ...reviewInbox.toSorted(latestFirst).map(listener(INBOX_EVENTS)),
+    ...authoredPRs.toSorted(latestUpdateFirst).map(listener(AUTHORED_EVENTS)),
+    ...reviewInbox.toSorted(latestUpdateFirst).map(listener(INBOX_EVENTS)),
   ]
 }
 
