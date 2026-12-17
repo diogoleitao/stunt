@@ -1,3 +1,5 @@
+import { keptCookie } from './kept-cookie.ts'
+
 // The color scheme a browser chose. Auto follows the OS.
 export const THEMES = ['light', 'dark', 'auto'] as const
 export type Theme = (typeof THEMES)[number]
@@ -21,11 +23,8 @@ export function themeClass (theme: Theme): string | undefined {
   return theme === 'auto' ? undefined : theme
 }
 
-// 400 days, the longest a browser keeps a cookie.
-const MAX_AGE_SECONDS = 400 * 24 * 60 * 60
-
 // The cookie that keeps `theme` for every page. Written again on every load,
 // it lapses only after 400 days without stunt.
 export function themeCookie (theme: Theme): string {
-  return `${THEME_COOKIE}=${theme}; path=/; max-age=${MAX_AGE_SECONDS}; samesite=lax`
+  return keptCookie(THEME_COOKIE, theme)
 }
