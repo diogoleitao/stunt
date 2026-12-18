@@ -8,12 +8,11 @@ export type Notification = {
   id: string;
   kind: 'review request' | 'review';
   repository: string;
-  // The PR and who made the request, such as
-  // "owner/repo#42: Review request by octocat", a request too old for the
-  // check to have read naming no one; or the PR, review state, and reviewer,
-  // such as "owner/repo#42: approved by octocat".
+  // The PR, such as "repo#42", without the repository's owner, as the desktop
+  // cuts a long title short.
   title: string;
-  // The PR's title.
+  // What happened to the PR, "Review request" or the review's state, such as
+  // "Approved", then the PR's title on a line of its own.
   body: string;
 }
 
@@ -38,22 +37,26 @@ export function reviewRequestPR (id: string): PRRef {
 
 // How a Notification names a review's state.
 const REVIEW_STATE_NAME: Record<AnnouncedState, string> = {
-  APPROVED: 'approved',
-  CHANGES_REQUESTED: 'changes requested',
-  COMMENTED: 'commented',
+  APPROVED: 'Approved',
+  CHANGES_REQUESTED: 'Changes requested',
+  COMMENTED: 'Commented',
+}
+
+// How a Notification names a PR: "repo#42", without the repository's owner.
+function prName ({ repository, number }: PRRef): string {
+  return `${repository.slice(repository.indexOf('/') + 1)}#${number}`
 }
 
 // A Notification's id starts with its kind, so a Review request and a review
 // never share one.
 function reviewRequestNotification (pr: ReviewInboxPR): Notification {
   const kind = 'review request'
-  const requested = `${pr.repository}#${pr.number}: Review request`
   return {
     id: `${kind} ${reviewRequestId(pr)}`,
     kind,
     repository: pr.repository,
-    title: pr.request === null ? requested : `${requested} by ${pr.request.by}`,
-    body: pr.title,
+    title: prName(pr),
+    body: `Review request\n${pr.title}`,
   }
 }
 
@@ -63,8 +66,8 @@ function reviewNotification ({ pr, review }: ReviewToAnnounce): Notification {
     id: `${kind} ${review.id}`,
     kind,
     repository: pr.repository,
-    title: `${pr.repository}#${pr.number}: ${REVIEW_STATE_NAME[review.state]} by ${review.author}`,
-    body: pr.title,
+    title: prName(pr),
+    body: `${REVIEW_STATE_NAME[review.state]}\n${pr.title}`,
   }
 }
 
