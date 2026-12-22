@@ -23,7 +23,7 @@
   "dependencies": {
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "lucide-react": "^1.91.0",
+    "lucide-react": "^1.94.0",
     "next": "^16.5.1",
     "radix-ui": "^1.8.4",
     "react": "^19.3.1",
